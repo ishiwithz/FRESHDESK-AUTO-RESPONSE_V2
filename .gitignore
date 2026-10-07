@@ -1,0 +1,18 @@
+# Guide PDFs and extracted images are never committed (CLAUDE.md rule 8)
+data/user-guides/*
+data/images/*
+!data/user-guides/.gitkeep
+!data/images/.gitkeep
+
+# Secrets
+.env
+
+# Local tooling
+.claude/settings.local.json
+.superpowers/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
