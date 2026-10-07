@@ -53,6 +53,9 @@ line-length = 100
 target-version = "py312"
 extend-exclude = ["docs"]
 
+[tool.ruff.lint.per-file-ignores]
+"migrations/versions/*.py" = ["E501"]
+
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "N"]
 
