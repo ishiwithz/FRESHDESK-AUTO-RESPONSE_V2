@@ -1,7 +1,9 @@
 # PeoplesHR Knowledge Base Services — Design Spec
 
-Status: approved design, 7 Oct 2026. This file is the source of truth for the build.
+Status: approved design, 7 Oct 2026. Amended 7 Oct 2026: guide admin UI (§4.7, migration 0002),
+any-word full-text matching (§8). This file is the source of truth for the build.
 If the code and this file disagree, stop and ask before changing either.
+Choices made where this spec is silent are recorded in `docs/decisions.md`.
 
 ## 1. Purpose and scope
 
@@ -14,8 +16,10 @@ In scope:
 - `kb-ticket-ingestor`: loads Freshdesk tickets **closed** the previous day.
 - `kb_core`: shared package for masking, chunking, embedding, storage and search.
 - `kb_core.search()`: the function the reply service will call (the reply service itself is out of scope).
+- `kb-admin`: a small web page where the single `Admin` account uploads, replaces and removes user
+  guides; staff with official email accounts can view the guide list and ingest status (§4.7).
 
-Out of scope now: the reply service, review UI, webhooks, Redis/queues, Kubernetes, history backfill
+Out of scope now: the reply service, ticket/answer review UI, webhooks, Redis/queues, Kubernetes, history backfill
 (keep the command stub), client product-version filtering.
 
 ## 2. Decisions
@@ -26,7 +30,8 @@ Out of scope now: the reply service, review UI, webhooks, Redis/queues, Kubernet
 | Language / runtime | Python 3.12; Docker Compose locally |
 | Database | PostgreSQL 17 + pgvector 0.8+; hybrid search (vector + Postgres full-text) |
 | AI provider | OpenAI API for embeddings, ticket distillation and image descriptions, in dev and prod |
-| Guide location | Folder mounted read-only into the container; new / changed / removed files detected by SHA-256 |
+| Guide location | Folder; written only by `kb-admin` (upload / replace / remove), mounted read-only into `kb-guide-ingestor`; new / changed / removed files detected by SHA-256 |
+| Guide admin UI | `kb-admin` web page (§4.7). Only the single `Admin` account changes guides and manages users; email users (`@peopleshr.com`, `@hsenidbiz.com`) view only. Served as HTTP behind the company reverse proxy, which provides HTTPS. |
 | Guide module | From the file name pattern `HBS-HRM-<MODULE>-UGD` (e.g. `ABS` = Absence). All guides follow it. |
 | Guide scope | Shared by all clients; no company tag |
 | Ticket sync | Daily at 02:00 Asia/Colombo: tickets **closed during the previous calendar day** (Asia/Colombo), ~80–100/day. Automatic catch-up of missed days. No history backfill now. |
@@ -41,6 +46,8 @@ Out of scope now: the reply service, review UI, webhooks, Redis/queues, Kubernet
 ## 3. Architecture
 
 ```
+Admin (browser) ──> kb-admin ──writes──> guides folder ; scan request row ──> PostgreSQL
+                                              │
 User guide PDFs ──> kb-guide-ingestor ──┐
 (folder, read-only)                       ├──> kb_core (mask, chunk, describe images, embed, upsert, search) ──> PostgreSQL + pgvector
 Freshdesk (GET only) ─> kb-ticket-ingestor┘                │                                                        ▲
@@ -48,8 +55,9 @@ Freshdesk (GET only) ─> kb-ticket-ingestor┘                │              
                                                                                      Reply service (later) ── search()
 ```
 
-Only `kb_core` talks to OpenAI, and only with masked ticket text. One Docker image, two containers
-with different commands.
+Only `kb_core` talks to OpenAI, and only with masked ticket text. One Docker image, three app
+containers with different commands (`kb-guide-ingestor`, `kb-ticket-ingestor`, `kb-admin`).
+`kb-admin` never calls OpenAI or Freshdesk and never receives their keys.
 
 ## 4. Guide ingestion service (`kb-guide-ingestor`)
 
@@ -62,6 +70,18 @@ Each run (daily via scheduler, or `scan` on demand):
 - Module code: regex **search** (not full match) `HBS-HRM-(?P<module>[A-Z]+)-UGD` on the file name.
   No match → skip and report; never guess. `modules` table maps code → name (seed `ABS` → `Absence`;
   unknown codes are inserted with name = code and reported).
+- Only files directly in `GUIDES_DIR` are listed; subfolders (including `_removed/`) are never scanned.
+- A file whose name has only inactive versions (e.g. removed, then uploaded again) is ingested as the next
+  version number (`max(version) + 1`), never reusing a number.
+- Scans never overlap: every scan holds a Postgres session advisory lock (one fixed key) for its whole run.
+  Scheduled and CLI scans wait for the lock; the request-poll job skips its turn while it is held.
+- Each file is read into memory once; its SHA-256 and the parse use the same bytes, so a file replaced
+  during a scan is simply picked up by the next scan.
+- Scan requests from `kb-admin` (§4.7): `serve` polls `guide_scan_requests` every
+  `GUIDE_REQUEST_POLL_SECONDS` (30). If any are `pending`, it takes the lock, marks all pending requests
+  `running`, runs one normal scan, then marks them `done` (with `run_id`) or `failed` (with the error).
+  Requests that arrive during a scan wait for the next poll. On startup, requests left `running` by a crash
+  return to `pending`.
 
 ### 4.2 Parsing
 - Put PDF parsing behind an interface (`PdfParser`) with a pymupdf4llm implementation first.
@@ -110,6 +130,87 @@ sections, 10 sections > 800 tokens (largest: 3.2.2.3 Leave Type ~2,700; 3.3.1 Le
 22 unique large images (screenshots, mostly pp. 115–128 Dashboards), ~94 unique small images.
 26 figures, mostly vector flowcharts. Chapter 7 tables pp. 139–145. Appendix A pp. 146 onward.
 Tolerate ±10% on counts in tests.
+
+### 4.7 Guide admin UI (`kb-admin`)
+
+A small server-rendered web app (FastAPI + Jinja2, plain HTML forms, no JavaScript required) for a few
+staff on the office network / VPN. It serves HTTP; the company reverse proxy in front of it provides HTTPS.
+
+**Container.** Same image, command `python -m admin_ui serve` (uvicorn, port 8080), published on
+`${ADMIN_UI_BIND}:${ADMIN_UI_PORT}`. Mounts `GUIDES_DIR` read-write (the only container that may write
+it). Receives only `DATABASE_URL`, `GUIDES_DIR`, `GUIDE_FILE_PATTERN`, `TZ`, `LOG_LEVEL` and the
+`ADMIN_*` / `ADMIN_UI_*` keys through an explicit `environment:` list — never `OPENAI_API_KEY` or
+`FRESHDESK_API_KEY`. It must start without those keys. It never runs a scan itself.
+
+**Accounts and roles.**
+| Account | Username | Can do |
+| --- | --- | --- |
+| `Admin` (exactly one) | `Admin` (stored as `admin`; login is case-insensitive) | Everything: upload, replace, remove guides; *Scan now*; create, disable, enable users and reset their passwords; read the audit log |
+| Email users (viewer) | Official email on a domain in `ADMIN_UI_ALLOWED_DOMAINS` (`peopleshr.com`, `hsenidbiz.com`), stored lowercase | View the guide list, ingest status and recent scan runs only |
+
+- On start, if no admin row exists, create `Admin` with the password from `ADMIN_DEFAULT_PASSWORD`
+  (`.env.example`: `admin123`) and `must_change_password = true`. Never overwrite an existing admin. If no
+  admin exists and the key is empty, fail to start with a clear message.
+- `python -m admin_ui reset-admin-password` (run on the server) sets a random temporary password, prints
+  it once and forces a change at next login. `Admin` cannot be disabled or demoted.
+- Email users are created only by `Admin`. The app generates a random temporary password and shows it
+  to `Admin` once (no mail server); the user must change it at first login. `Admin` can disable,
+  re-enable, or reset a user. Users are never deleted; disabling ends their sessions immediately.
+
+**Login and sessions.**
+- Passwords stored as argon2id hashes. One generic error for any failed login ("Invalid username or
+  password"). After `ADMIN_UI_LOCKOUT_ATTEMPTS` (5) failures the account locks for
+  `ADMIN_UI_LOCKOUT_MINUTES` (15). Every failed login is audited with the client IP.
+- New passwords: at least 12 characters; not equal to the username, the current password, or
+  `ADMIN_DEFAULT_PASSWORD`. While `must_change_password` is set, every page redirects to *Change password*.
+- Sessions are server-side: a random 32-byte token in cookie `kb_admin_session` (HttpOnly,
+  `SameSite=Strict`, `Secure` unless `ADMIN_UI_SECURE_COOKIES=false` for local HTTP development); the DB
+  stores only the token's SHA-256. Sessions end after `ADMIN_UI_SESSION_IDLE_MINUTES` (60) idle or
+  `ADMIN_UI_SESSION_MAX_HOURS` (12) in total; logged-out and expired sessions are deleted (they are not KB rows).
+- Every form carries a per-session CSRF token; every POST checks it.
+- Permissions are checked on the server for every route (not only by hiding buttons). A viewer calling
+  an admin route gets 403, and it is audited as `forbidden`.
+- Response headers: strict Content-Security-Policy (`default-src 'self'`), `X-Frame-Options: DENY`,
+  `Cache-Control: no-store`. uvicorn trusts `X-Forwarded-*` only from `ADMIN_UI_TRUSTED_PROXIES`.
+
+**Upload / replace (Admin).**
+1. Checks, all before anything is written: the original file name is reduced to its base name; it must
+   contain only `A–Z a–z 0–9 . _ -` and space, be at most 200 characters, end in `.pdf` (any case; saved
+   as lowercase `.pdf`) and match `GUIDE_FILE_PATTERN` (regex search; no match → rejected, never guessed);
+   the content must start with `%PDF-`; size at most `ADMIN_UI_MAX_UPLOAD_MB` (100). An unknown module
+   code is accepted with a warning that it will be added with name = code (§4.1).
+2. Write to `GUIDES_DIR/.incoming-<uuid>.part`, then rename to `<name>.pdf` in one step (same filesystem).
+   The scan lists only `*.pdf`, so it never sees a half-written file.
+3. *Upload* refuses a name that already exists in `GUIDES_DIR` ("already exists — use Replace").
+   *Replace* is an action on that guide's row: the form shows the current version, requires a "replace
+   version N" confirmation tick in the same submit (no file is held between steps), and requires the
+   uploaded file name to equal the guide's name. Identical SHA-256 → refused ("no change"). Otherwise the
+   old file is moved to `GUIDES_DIR/_removed/<UTC yyyymmddTHHMMSSZ>__<name>.pdf` before the rename.
+4. Insert a `guide_scan_requests` row (`upload` or `replace`, status `pending`). The ingestor's next scan
+   indexes it (new file → version 1; replaced file → next version, swapped atomically).
+
+**Remove (Admin).** Move the PDF to `GUIDES_DIR/_removed/<UTC timestamp>__<name>.pdf` (never delete it)
+and insert a `remove` request. The scan sees the file is gone and marks the document and its chunks
+inactive (`file_removed`).
+
+**Scan now (Admin).** Inserts a `manual` request, for files copied into the folder by hand.
+
+**Pages.**
+- *Login*, *Change password*.
+- *Guides* (everyone): one row per guide — file name, module code and name, active version, status,
+  last indexed, active chunk count, last outcome. A banner while a request is pending or running, with a
+  30-second meta refresh during that time. The last 10 guide scan runs with counts and errors. `Admin` also
+  sees *Upload*, *Replace*, *Remove* and *Scan now*.
+- *Users* (Admin): list, create, disable / enable, reset password.
+- *Audit log* (Admin): newest first, paged.
+
+**Errors.** A rejected upload writes nothing, shows the reason and is audited (`upload_rejected`). A write
+failure removes the temporary file and creates no request. A failed scan marks its requests `failed` and
+the page shows the run's error. Database unavailable → 503 page.
+
+**Audit actions** (`admin_audit.action`): `login`, `login_failed`, `logout`, `password_change`, `upload`,
+`upload_rejected`, `replace`, `remove`, `scan_now`, `user_create`, `user_disable`, `user_enable`,
+`password_reset`, `forbidden`.
 
 ## 5. Ticket ingestion service (`kb-ticket-ingestor`)
 
@@ -311,6 +412,61 @@ CREATE TABLE ingestion_items (
 Version swap rule: insert the new version with `status='inactive'`, write its chunks, then in one
 transaction set old → inactive (`superseded`) + its chunks `is_active=false`, and new → active + chunks active.
 
+### Migration 0002 — guide admin UI (§4.7)
+Migration 0001 stays exactly as above; the admin tables are a separate migration.
+
+```sql
+CREATE TABLE app_users (
+  id                   bigserial PRIMARY KEY,
+  username             text NOT NULL UNIQUE CHECK (username = lower(username)),
+  password_hash        text NOT NULL,          -- argon2id
+  role                 text NOT NULL CHECK (role IN ('admin','viewer')),
+  is_active            boolean NOT NULL DEFAULT true,
+  must_change_password boolean NOT NULL DEFAULT true,
+  failed_logins        int  NOT NULL DEFAULT 0,
+  locked_until         timestamptz,
+  created_by           bigint REFERENCES app_users(id),
+  created_at           timestamptz NOT NULL DEFAULT now(),
+  last_login_at        timestamptz,
+  -- exactly one admin, named 'admin'; every viewer is an email address
+  CHECK ((role = 'admin'  AND username = 'admin')
+      OR (role = 'viewer' AND username ~ '^[^@\s]+@[^@\s]+$'))
+);
+
+CREATE TABLE app_sessions (
+  token_hash   text PRIMARY KEY,               -- SHA-256 of the cookie token
+  user_id      bigint NOT NULL REFERENCES app_users(id),
+  csrf_token   text NOT NULL,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  last_seen_at timestamptz NOT NULL DEFAULT now(),
+  expires_at   timestamptz NOT NULL            -- created_at + ADMIN_UI_SESSION_MAX_HOURS
+);
+
+CREATE TABLE guide_scan_requests (
+  id            bigserial PRIMARY KEY,
+  requested_at  timestamptz NOT NULL DEFAULT now(),
+  requested_by  bigint NOT NULL REFERENCES app_users(id),
+  action        text NOT NULL CHECK (action IN ('upload','replace','remove','manual')),
+  file_name     text,                          -- NULL for 'manual'
+  status        text NOT NULL DEFAULT 'pending'
+                CHECK (status IN ('pending','running','done','failed')),
+  run_id        bigint REFERENCES ingestion_runs(id),
+  error         text,
+  updated_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX guide_scan_requests_pending ON guide_scan_requests (requested_at) WHERE status = 'pending';
+
+CREATE TABLE admin_audit (
+  id         bigserial PRIMARY KEY,
+  at         timestamptz NOT NULL DEFAULT now(),
+  username   text,                             -- as entered (failed logins may name no real user)
+  action     text NOT NULL,                    -- see §4.7 "Audit actions"
+  target     text,                             -- file name or affected username
+  detail     jsonb NOT NULL DEFAULT '{}',
+  client_ip  inet
+);
+```
+
 ## 8. Search (`kb_core.search`)
 
 ```python
@@ -321,7 +477,9 @@ Returns two lists (guides, tickets). Each hit: chunk id, document source_id (tic
 heading_path / title, content, score, image refs, closed_at (tickets).
 
 1. Mask `ticket_text`, embed it.
-2. Per source: vector top 30 (cosine) + full-text top 30 (`websearch_to_tsquery`); only `is_active`.
+2. Per source: vector top 30 (cosine) + full-text top 30; only `is_active`. Full-text: parse the masked
+   text with `websearch_to_tsquery('english', …)`, then join its terms with OR instead of AND (any word may
+   match — a whole ticket as an all-words query would almost never match), ranked by `ts_rank_cd`.
 3. Combine with reciprocal rank fusion (k = 60).
 4. Module filter: if `module_code` given, filter to it; if fewer than 3 results, widen to all modules.
 5. Error-message boost: if the ticket contains a phrase matching an `error_messages` chunk, put it first.
@@ -369,6 +527,20 @@ DAILY_SYNC_TIME=02:00
 GUIDE_SCAN_TIME=01:30
 CLEANUP_DAY_OF_MONTH=1
 LOG_LEVEL=INFO
+GUIDE_REQUEST_POLL_SECONDS=30
+
+# Guide admin UI (kb-admin) — §4.7
+ADMIN_UI_BIND=127.0.0.1          # set to the address the company reverse proxy reaches
+ADMIN_UI_PORT=8080
+ADMIN_DEFAULT_PASSWORD=admin123  # used only to create the Admin account; changed at first login
+ADMIN_UI_ALLOWED_DOMAINS=peopleshr.com,hsenidbiz.com
+ADMIN_UI_MAX_UPLOAD_MB=100
+ADMIN_UI_SECURE_COOKIES=true     # false only for local HTTP development
+ADMIN_UI_SESSION_IDLE_MINUTES=60
+ADMIN_UI_SESSION_MAX_HOURS=12
+ADMIN_UI_LOCKOUT_ATTEMPTS=5
+ADMIN_UI_LOCKOUT_MINUTES=15
+ADMIN_UI_TRUSTED_PROXIES=        # comma-separated reverse-proxy IPs trusted for X-Forwarded-*
 ```
 
 ## 10. Repository layout and Docker
@@ -386,19 +558,23 @@ peopleshr-kb/
 ├── kb_core/  config.py db.py ai.py masking/ chunking.py store.py search.py
 ├── guide_ingestor/  __main__.py cli.py scan.py pdf_parse.py sections.py images.py
 ├── ticket_ingestor/ __main__.py cli.py freshdesk.py pipeline.py cleanup.py prompts/distill.md
+├── admin_ui/        __main__.py cli.py app.py auth.py users.py guides.py audit.py templates/ static/
 ├── migrations/               # Alembic
 └── tests/ unit/ integration/ fixtures/ eval/
 ```
 
 Compose services: `postgres` (`pgvector/pgvector:pg17`, healthcheck, port bound to 127.0.0.1),
 `migrate` (`alembic upgrade head`, runs once), `kb-guide-ingestor` (`python -m guide_ingestor serve`,
-guides folder mounted `:ro`, images volume), `kb-ticket-ingestor` (`python -m ticket_ingestor serve`).
-Both ingestors use the same image and depend on `migrate` completing. Scheduling inside `serve` with
+guides folder mounted `:ro`, images volume), `kb-ticket-ingestor` (`python -m ticket_ingestor serve`),
+`kb-admin` (`python -m admin_ui serve`, guides folder mounted read-write, port
+`${ADMIN_UI_BIND}:${ADMIN_UI_PORT}:8080`, explicit `environment:` list without OpenAI/Freshdesk keys — §4.7).
+All three use the same image and depend on `migrate` completing. Scheduling inside `serve` with
 APScheduler (timezone Asia/Colombo).
 
 CLI (Typer):
 - `guide_ingestor serve | scan | search "<text>" [--company ID] [--module ABS]`
 - `ticket_ingestor serve | sync [--date YYYY-MM-DD] | ticket <id> [--dry-run] | cleanup | backfill` (stub)
+- `admin_ui serve | reset-admin-password`
 - `--dry-run` prints cleaned, masked text and the distilled JSON without writing to the DB.
 
 ## 11. Testing
@@ -409,6 +585,15 @@ CLI (Typer):
   sample PDF with the measured counts; ticket sync with recorded Freshdesk JSON fixtures covering new,
   unchanged, changed, reopened, merged, spam, private-note-only, >5-year-old.
 - Synthetic leak test: tickets full of fake names/IDs/salaries; fail if any value survives masking.
+- Admin UI unit: upload checks with near-misses (`../x.pdf`, `HBS-HRM-ABS-UGD.pdf.exe`, a `.pdf` that is
+  not a PDF, oversize, no pattern match), username / domain / single-admin rules, password policy, lockout
+  timing, missing or wrong CSRF token, and a test that walks **every** admin route and asserts a viewer
+  gets 403 (so a new route cannot skip the check).
+- Admin UI integration (real Postgres, temporary guides folder, fake parser + fake AI): Admin seeded and
+  forced to change password; upload lands atomically and creates a pending request; replace moves the old
+  file to `_removed/`; remove; identical re-upload refused; the ingestor poll picks up requests and marks
+  them `done` with correct document versions; the advisory lock prevents overlapping scans; a disabled
+  user's session is rejected; `kb-admin` starts without OpenAI/Freshdesk keys.
 - Eval harness `tests/eval`: recall@5 and first-correct rank on a JSON test set (to be filled with 50
   masked closed tickets later); results saved per run.
 - No real ticket data or real personal data in the repo, ever.
@@ -420,3 +605,4 @@ CLI (Typer):
 - Legal review of cross-border transfer rules.
 - Who builds the 50-ticket eval set.
 - Exact Freshdesk signal for merged tickets.
+- Reverse proxy for `kb-admin`: its address (sets `ADMIN_UI_BIND` and `ADMIN_UI_TRUSTED_PROXIES`) before go-live.
