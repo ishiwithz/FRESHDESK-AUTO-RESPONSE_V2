@@ -1,5 +1,13 @@
 name: peopleshr-kb
 
+x-app: &app
+  build: .
+  image: peopleshr-kb:latest
+  env_file: .env
+  init: true
+  environment:
+    DATABASE_URL: postgresql://kb:${POSTGRES_PASSWORD}@postgres:5432/kb
+
 services:
   postgres:
     image: pgvector/pgvector:pg17
@@ -16,6 +24,36 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  migrate:
+    <<: *app
+    entrypoint: ["alembic"]
+    command: ["upgrade", "head"]
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  kb-guide-ingestor:
+    <<: *app
+    entrypoint: ["python", "-m", "guide_ingestor"]
+    command: ["serve"]
+    volumes:
+      - ./data/user-guides:/kb/user-guides:ro
+      - ./data/images:/kb/images
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  kb-ticket-ingestor:
+    <<: *app
+    entrypoint: ["python", "-m", "ticket_ingestor"]
+    command: ["serve"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
 
 volumes:
   pgdata:
