@@ -24,6 +24,7 @@ RRF_K = 60
 CANDIDATES = 30
 MIN_RESULTS = 3
 MAX_LINKED = 2
+MAX_BOOSTED = 2
 MIN_MESSAGE_WORDS = 3
 
 type Via = Literal["hybrid", "error_message", "linked"]
@@ -192,8 +193,9 @@ def matching_message_lines(chunk_content: str, ticket_text: str) -> list[str]:
     haystack = re.sub(r"\s+", " ", normalise(ticket_text))
     found = [
         ln
-        for ln in normalise(chunk_content).splitlines()
-        if len(ln.split()) >= MIN_MESSAGE_WORDS and ln in haystack
+        for ln in dict.fromkeys(normalise(chunk_content).splitlines())
+        if len(ln.split()) >= MIN_MESSAGE_WORDS
+        and re.search(rf"(?<!\w){re.escape(ln)}(?!\w)", haystack)
     ]
     return sorted(found, key=len, reverse=True)
 
@@ -203,18 +205,20 @@ _ERROR_CHUNKS_SQL = (
 )
 
 _LINKED_SQL = """
-SELECT DISTINCT ON (t.id) c.id
+SELECT id FROM (
+SELECT DISTINCT ON (t.id) c.id, c.dist
 FROM kb_document_links l
 JOIN kb_documents t ON t.source_type = 'guide' AND t.status = 'active'
      AND starts_with(t.source_id, l.target_code || '-')
 JOIN LATERAL (
-  SELECT c.id FROM kb_chunks c
+  SELECT c.id, c.embedding <=> %(q)s AS dist FROM kb_chunks c
   WHERE c.document_id = t.id AND c.is_active AND c.chunk_type <> 'ticket'
     AND NOT (c.id = ANY(%(exclude)s))
   ORDER BY c.embedding <=> %(q)s LIMIT 1
 ) c ON true
-WHERE l.from_document = ANY(%(docs)s)
+WHERE l.from_document = ANY(%(docs)s) AND NOT (t.id = ANY(%(docs)s))
 ORDER BY t.id
+) nearest ORDER BY dist, id
 """
 
 
@@ -269,14 +273,15 @@ def _guide_order(
     conn: Conn, hybrid: list[tuple[UUID, float]], text: str, k: int
 ) -> list[tuple[UUID, float, Via]]:
     scores = dict(hybrid)
-    boosted: list[tuple[int, UUID]] = []
+    boosted: list[tuple[int, float, UUID]] = []
     for r in conn.execute(_ERROR_CHUNKS_SQL):
         lines = matching_message_lines(r["content"], text)
         if lines:
-            boosted.append((sum(len(ln) for ln in lines), r["id"]))
-    boosted.sort(key=lambda b: -b[0])
+            boosted.append((sum(len(ln) for ln in lines), scores.get(r["id"], 0.0), r["id"]))
+    boosted.sort(key=lambda b: (-b[0], -b[1], b[2]))
+    boosted = boosted[:MAX_BOOSTED]
     out: list[tuple[UUID, float, Via]] = [
-        (cid, scores.get(cid, 0.0), "error_message") for _, cid in boosted
+        (cid, scores.get(cid, 0.0), "error_message") for _, _, cid in boosted
     ]
     taken = {cid for cid, _, _ in out}
     out += [(cid, sc, "hybrid") for cid, sc in hybrid if cid not in taken]
@@ -291,7 +296,9 @@ def _linked_ids(conn: Conn, qvec: Any, hits: list[Hit]) -> list[UUID]:
         "q": qvec,
         "exclude": [h.chunk_id for h in hits],
     }
-    return [r["id"] for r in conn.execute(_LINKED_SQL, params)][:MAX_LINKED]
+    rows = list(conn.execute(_LINKED_SQL, params))
+    print("DBGL", rows)
+    return [r["id"] for r in rows][:MAX_LINKED]
 
 
 def _run(

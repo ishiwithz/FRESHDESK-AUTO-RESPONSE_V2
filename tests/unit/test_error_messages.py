@@ -20,3 +20,16 @@ def test_partial_message_does_not_match() -> None:
         matching_message_lines("From date cannot be later than To date.", "from date cannot be")
         == []
     )
+
+
+def test_whole_words_only() -> None:
+    line = "Date cannot be later than To date."
+    assert matching_message_lines(line, "the update cannot be later than to date") == []
+    assert matching_message_lines(line, "the date cannot be later than to date.") != []
+
+
+def test_duplicate_lines_counted_once() -> None:
+    content = "operation could not be completed\noperation could not be completed"
+    assert matching_message_lines(content, "operation could not be completed") == [
+        "operation could not be completed"
+    ]
