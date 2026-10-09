@@ -48,3 +48,7 @@ def test_ingestors_wait_for_migrate() -> None:
 def test_app_services_use_init() -> None:
     for n in ["migrate", "kb-guide-ingestor", "kb-ticket-ingestor"]:
         assert compose["services"][n]["init"] is True
+
+
+def test_postgres_restarts_with_host() -> None:
+    assert compose["services"]["postgres"]["restart"] == "unless-stopped"
