@@ -1,6 +1,9 @@
-"""Database store: ingestion run and item logging.
+"""Database store: ingestion runs, documents, chunks and version swaps.
 
-Functions never commit; callers own the transaction.
+Store functions never call commit(). Each multi-statement operation runs inside
+conn.transaction(): on a connection with no open transaction it is its own committed
+transaction; inside a caller's transaction it is a savepoint and the caller decides
+when to commit.
 """
 
 from collections.abc import Mapping, Sequence

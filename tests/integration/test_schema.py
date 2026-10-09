@@ -91,18 +91,17 @@ def test_one_active_document_per_source(db: Conn) -> None:
         "INSERT INTO kb_documents (source_type, source_id, version, title, content_hash) "
         "VALUES ('ticket', '123', 1, 'T', 'h1')"
     )
-    with pytest.raises(psycopg.errors.UniqueViolation):
+    with pytest.raises(psycopg.errors.UniqueViolation), db.transaction():
         db.execute(
             "INSERT INTO kb_documents (source_type, source_id, version, title, content_hash) "
             "VALUES ('ticket', '123', 2, 'T', 'h2')"
         )
-    db.rollback()
-    _insert(db, 1, "inactive")
+    db.execute("UPDATE kb_documents SET status = 'inactive' WHERE source_id = '123'")
     _insert(db, 2, "active")
 
 
 def test_status_check(db: Conn) -> None:
-    with pytest.raises(psycopg.errors.CheckViolation):
+    with pytest.raises(psycopg.errors.CheckViolation), db.transaction():
         _insert(db, 1, "bogus")
 
 

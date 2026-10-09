@@ -50,6 +50,8 @@ def migrated_dsn() -> str:
 @pytest.fixture
 def db(migrated_dsn: str) -> Iterator[psycopg.Connection[dict[str, Any]]]:
     conn = connect(migrated_dsn)
-    yield conn
-    conn.rollback()
-    conn.close()
+    try:
+        with conn.transaction(force_rollback=True):
+            yield conn
+    finally:
+        conn.close()

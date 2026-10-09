@@ -1,4 +1,5 @@
 import threading
+import time
 import uuid
 from typing import Any
 
@@ -80,13 +81,41 @@ def test_failed_publish_leaves_old_version_active(db: Conn) -> None:
     sid = _sid()
     v1 = publish_version(db, _doc(sid), _chunks(), MODEL)
     bad = [NewChunk(0, "section", "x", "x", [0.1, 0.2, 0.3])]
-    with pytest.raises(psycopg.Error):
+    with pytest.raises(psycopg.Error), db.transaction():
         publish_version(db, _doc(sid, "h2"), bad, MODEL)
     active = get_active(db, "guide", sid)
     assert active is not None
     assert active.id == v1
     assert _chunk_flags(db, v1) == [True, True]
     assert len(_rows(db, sid)) == 1
+
+
+def test_failed_publish_inside_open_transaction_keeps_v1(db: Conn) -> None:
+    assert db.info.transaction_status == psycopg.pq.TransactionStatus.INTRANS
+    sid = _sid()
+    v1 = publish_version(db, _doc(sid), _chunks(), MODEL)
+    bad = [NewChunk(0, "section", "x", "x", [0.1, 0.2, 0.3])]
+    with pytest.raises(psycopg.Error):
+        publish_version(db, _doc(sid, "h2"), bad, MODEL)
+    active = get_active(db, "guide", sid)
+    assert active is not None
+    assert active.id == v1
+    assert _chunk_flags(db, v1) == [True, True]
+    assert [r["version"] for r in _rows(db, sid)] == [1]
+    assert db.execute("SELECT 1 AS one").fetchone() == {"one": 1}
+
+
+def test_db_fixture_rolls_back(db: Conn, migrated_dsn: str) -> None:
+    sid = _sid()
+    publish_version(db, _doc(sid), _chunks(), MODEL)
+    other = connect(migrated_dsn)
+    try:
+        row = other.execute(
+            "SELECT count(*) AS n FROM kb_documents WHERE source_id = %s", (sid,)
+        ).fetchone()
+    finally:
+        other.close()
+    assert row == {"n": 0}
 
 
 def test_version_numbers_never_reused(db: Conn) -> None:
@@ -129,13 +158,11 @@ def test_record_non_indexed_keeps_active_version(db: Conn) -> None:
 def test_concurrent_publish_keeps_one_active(migrated_dsn: str) -> None:
     sid = _sid()
     errors: list[BaseException] = []
-    barrier = threading.Barrier(2)
 
     def work() -> None:
         try:
             conn = connect(migrated_dsn)
             try:
-                barrier.wait()
                 publish_version(conn, _doc(sid), [], MODEL)
                 conn.commit()
             finally:
@@ -143,16 +170,37 @@ def test_concurrent_publish_keeps_one_active(migrated_dsn: str) -> None:
         except BaseException as exc:
             errors.append(exc)
 
-    threads = [threading.Thread(target=work) for _ in range(2)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert errors == []
+    holder = connect(migrated_dsn)
     check = connect(migrated_dsn)
+    threads = [threading.Thread(target=work) for _ in range(2)]
     try:
+        holder.execute("SELECT pg_advisory_xact_lock(hashtext('guide' || ':' || %s))", (sid,))
+        for t in threads:
+            t.start()
+        deadline = time.monotonic() + 10
+        waiting = 0
+        while time.monotonic() < deadline:
+            row = check.execute(
+                "SELECT count(*) AS n FROM pg_stat_activity "
+                "WHERE wait_event_type = 'Lock' AND wait_event = 'advisory' "
+                "AND datname = current_database()"
+            ).fetchone()
+            check.rollback()
+            assert row is not None
+            waiting = row["n"]
+            if waiting >= 2:
+                break
+            time.sleep(0.05)
+        assert waiting >= 2, "both publishers should be blocked on the advisory lock"
+        holder.rollback()
+        for t in threads:
+            t.join(timeout=15)
+        assert not any(t.is_alive() for t in threads)
+        assert errors == []
         rows = _rows(check, sid)
+        check.rollback()
     finally:
+        holder.close()
         check.close()
     assert sorted(r["version"] for r in rows) == [1, 2]
     assert sum(r["status"] == "active" for r in rows) == 1
