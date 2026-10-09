@@ -21,6 +21,7 @@ def alembic_config(dsn: str) -> Config:
     cfg = Config(str(REPO / "alembic.ini"))
     cfg.set_main_option("script_location", str(REPO / "migrations"))
     cfg.set_main_option("sqlalchemy.url", sqlalchemy_url(dsn).replace("%", "%%"))
+    cfg.attributes["configure_logging"] = False
     return cfg
 
 

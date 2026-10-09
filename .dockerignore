@@ -1,6 +1,8 @@
 .git
 .venv
 .env
+.env.*
+!.env.example
 data/
 tests/
 docs/

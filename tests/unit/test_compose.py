@@ -52,3 +52,14 @@ def test_app_services_use_init() -> None:
 
 def test_postgres_restarts_with_host() -> None:
     assert compose["services"]["postgres"]["restart"] == "unless-stopped"
+
+
+def test_postgres_healthcheck_uses_tcp() -> None:
+    hc = compose["services"]["postgres"]["healthcheck"]
+    assert "-h 127.0.0.1" in " ".join(hc["test"])
+    assert hc.get("start_period")
+
+
+def test_env_variants_excluded_from_image() -> None:
+    lines = (COMPOSE_FILE.parent / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert ".env.*" in lines and "!.env.example" in lines

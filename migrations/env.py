@@ -1,11 +1,17 @@
+import os
+
 from alembic import context
 from sqlalchemy import create_engine, pool
 
 from kb_core.config import get_settings
 from kb_core.db import sqlalchemy_url
+from kb_core.logs import configure_logging
 
 config = context.config
 target_metadata = None
+
+if config.attributes.get("configure_logging", True):
+    configure_logging(os.environ.get("LOG_LEVEL", "INFO").strip().upper())
 
 
 def _url() -> str:

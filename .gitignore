@@ -6,6 +6,8 @@ data/images/*
 
 # Secrets
 .env
+.env.*
+!.env.example
 
 # Local tooling
 .claude/settings.local.json
