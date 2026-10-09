@@ -84,7 +84,7 @@ WITH c AS MATERIALIZED (
   ORDER BY distance
   LIMIT %(n)s
 )
-SELECT id FROM c ORDER BY distance
+SELECT id FROM c ORDER BY distance + 0
 """
 
 _FTS_SQL = """
@@ -214,7 +214,7 @@ JOIN LATERAL (
   SELECT c.id, c.embedding <=> %(q)s AS dist FROM kb_chunks c
   WHERE c.document_id = t.id AND c.is_active AND c.chunk_type <> 'ticket'
     AND NOT (c.id = ANY(%(exclude)s))
-  ORDER BY c.embedding <=> %(q)s LIMIT 1
+  ORDER BY (c.embedding <=> %(q)s) + 0 LIMIT 1
 ) c ON true
 WHERE l.from_document = ANY(%(docs)s) AND NOT (t.id = ANY(%(docs)s))
 ORDER BY t.id
@@ -265,7 +265,15 @@ def _ticket_fused(
     if scope == "same_company":
         return own
     seen = {cid for cid, _ in own}
-    rest = [r for r in _fused(conn, _TICKET_FILTER, qvec, text, params, module) if r[0] not in seen]
+    others = _fused(
+        conn,
+        _TICKET_FILTER + " AND c.company_id IS DISTINCT FROM %(company)s",
+        qvec,
+        text,
+        {**params, "company": company_id},
+        module,
+    )
+    rest = [r for r in others if r[0] not in seen]
     return own + rest
 
 
@@ -296,9 +304,7 @@ def _linked_ids(conn: Conn, qvec: Any, hits: list[Hit]) -> list[UUID]:
         "q": qvec,
         "exclude": [h.chunk_id for h in hits],
     }
-    rows = list(conn.execute(_LINKED_SQL, params))
-    print("DBGL", rows)
-    return [r["id"] for r in rows][:MAX_LINKED]
+    return [r["id"] for r in conn.execute(_LINKED_SQL, params)][:MAX_LINKED]
 
 
 def _run(

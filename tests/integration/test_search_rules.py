@@ -1,6 +1,9 @@
+from datetime import date
 from typing import Any
 
+import numpy as np
 import psycopg
+import pytest
 
 from kb_core.config import Settings
 from kb_core.search import SearchResult, search
@@ -67,11 +70,13 @@ def test_error_message_chunk_first(db: Conn) -> None:
     assert [h.chunk_id for h in res.guides].count(ids["abs_errors"]) == 1
 
 
-def test_error_message_boost_beats_hybrid_rank(db: Conn) -> None:
+def test_error_message_boost_beats_hybrid_rank(db: Conn, monkeypatch: pytest.MonkeyPatch) -> None:
     base = "leave application approval workflow routes request manager"
-    res, ids = _go(db, base, k_guides=1)
-    assert res.guides[0].chunk_id == ids["leave_application"]  # hybrid #1 without the message
-    text = base + ' "From date cannot be later than To date"'
+    text = " ".join([base] * 3) + ' "From date cannot be later than To date"'
+    monkeypatch.setattr("kb_core.search.MAX_BOOSTED", 0)  # bypass the boost: pure hybrid order
+    res, ids = _go(db, text, k_guides=1)
+    assert res.guides[0].chunk_id == ids["leave_application"]  # hybrid #1 is another chunk
+    monkeypatch.undo()
     res, ids = _go(db, text, k_guides=1)
     assert res.guides[0].chunk_id == ids["abs_errors"]
     assert res.guides[0].via == "error_message"
@@ -210,3 +215,63 @@ def test_five_year_limit_boundary(db: Conn) -> None:
         ts = _tickets(res)
         assert "T-42-old" not in ts
         assert "T-42-edge" in ts
+
+
+def test_vector_query_plan_sorts(db: Conn) -> None:
+    import json
+
+    seed_corpus(db, FakeAI())
+    db.execute("ANALYZE kb_chunks")
+
+    from kb_core.search import _GUIDE_FILTER, _VECTOR_SQL
+
+    q = np.asarray([0.01] * 1024, dtype=np.float32)
+    db.execute("SET LOCAL enable_seqscan = off")
+    db.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
+    sql = "EXPLAIN (FORMAT JSON) " + _VECTOR_SQL.format(filter=_GUIDE_FILTER)
+    plan = db.execute(sql, {"q": q, "n": 30}).fetchone()
+    assert plan is not None
+    raw = next(iter(plan.values()))
+    root = (raw if isinstance(raw, list) else json.loads(raw))[0]["Plan"]
+    assert root["Node Type"] == "Sort"  # outer ORDER BY must survive above the CTE scan
+
+
+def test_same_company_first_rest_excludes_own_company(db: Conn) -> None:
+    ai = FakeAI()
+    seed_corpus(db, ai)
+    for i in range(90):
+        sid = f"T-42-extra-{i}"
+        publish_version(
+            db,
+            NewDocument("ticket", sid, sid, sid, module_code="ABS", company_id=42),
+            [
+                _chunk(
+                    ai,
+                    0,
+                    None,
+                    f"leave balance casual w{i} x{i % 7}",
+                    chunk_type="ticket",
+                    company_id=42,
+                    closed_at=date.today(),
+                )
+            ],
+            ai.embedding_model_id,
+        )
+    settings = Settings(
+        _env_file=None, database_url="postgresql://x", ticket_kb_scope="same_company_first"
+    )  # type: ignore[call-arg]
+    res = search(
+        "leave balance wrong for casual leave",
+        42,
+        "ABS",
+        conn=db,
+        ai=ai,
+        masker=FakeMasker(),
+        settings=settings,
+        k_tickets=300,
+    )
+    companies = [h.company_id for h in res.tickets]
+    first_other = next(i for i, c in enumerate(companies) if c != 42)
+    assert all(c != 42 for c in companies[first_other:])
+    ids_ = [h.chunk_id for h in res.tickets]
+    assert len(set(ids_)) == len(ids_)
