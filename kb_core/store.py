@@ -1,9 +1,8 @@
 """Database store: ingestion runs, documents, chunks and version swaps.
 
-Store functions never call commit(). Each multi-statement operation runs inside
-conn.transaction(): on a connection with no open transaction it is its own committed
-transaction; inside a caller's transaction it is a savepoint and the caller decides
-when to commit.
+Services open connections with `connect(autocommit=True)`: every store call is then atomic
+and immediately durable; to group several calls into one unit of work, wrap them in
+`with conn.transaction():`. On a non-autocommit connection the caller must commit.
 """
 
 from collections.abc import Mapping, Sequence

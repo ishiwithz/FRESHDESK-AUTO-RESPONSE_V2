@@ -58,7 +58,7 @@ ago, resolved-not-closed (must be ignored). A test asserts the client has no non
 
 ## Phase 5 — Eval and docs
 `tests/eval` harness (recall@5, first-correct rank, results saved per run) with an empty test-set
-template. README with setup, `.env`, commands, how to add a guide (via the admin page or the folder).
+template. README with setup, `.env`, commands, how to add a guide (copy it into the guides folder; the admin page arrives in Phase 2b).
 `docs/decisions.md` kept current.
 
 ## Phase 2b — Guide admin UI (`kb-admin`) — built last (owner, 2026-10-09)

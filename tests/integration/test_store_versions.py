@@ -204,3 +204,19 @@ def test_concurrent_publish_keeps_one_active(migrated_dsn: str) -> None:
         check.close()
     assert sorted(r["version"] for r in rows) == [1, 2]
     assert sum(r["status"] == "active" for r in rows) == 1
+
+
+def test_autocommit_connection_publish_is_durable(migrated_dsn: str) -> None:
+    sid = _sid()
+    conn = connect(migrated_dsn, autocommit=True)
+    try:
+        assert get_active(conn, "guide", sid) is None
+        new_id = publish_version(conn, _doc(sid), [], MODEL)
+    finally:
+        conn.close()
+    other = connect(migrated_dsn)
+    try:
+        active = get_active(other, "guide", sid)
+        assert active is not None and active.id == new_id
+    finally:
+        other.close()

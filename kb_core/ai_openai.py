@@ -5,7 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from functools import partial
 from typing import Any
 
 import openai
@@ -16,6 +17,8 @@ from pydantic import ValidationError
 from kb_core.ai import (
     DISTILLATION_SCHEMA,
     AIError,
+    AIFatalError,
+    AIRetryableError,
     BatchFailedError,
     BatchResults,
     Distillation,
@@ -26,6 +29,8 @@ from kb_core.masking import MaskedText
 
 log = logging.getLogger(__name__)
 
+OPENAI_TIMEOUT = openai.Timeout(60.0, connect=5.0)
+OPENAI_MAX_RETRIES = 2
 EMBEDDING_MAX_TOKENS = 8191
 EMBEDDING_BATCH_SIZE = 64
 PROBE_PNG = base64.b64decode(
@@ -34,6 +39,21 @@ PROBE_PNG = base64.b64decode(
 
 
 BATCH_RUNNING = frozenset({"validating", "in_progress", "finalizing"})
+
+
+def _translate(operation: str, model: str, exc: openai.OpenAIError) -> AIError:
+    """Map an OpenAI failure to the AIClient contract; never includes request text."""
+    where = f"OpenAI {operation} ({model})"
+    if isinstance(exc, openai.APITimeoutError):
+        return AIRetryableError(f"{where} timed out")
+    if isinstance(exc, openai.APIConnectionError):
+        return AIRetryableError(f"{where} could not connect")
+    if isinstance(exc, openai.APIStatusError):
+        code = exc.status_code
+        if code == 429 or code >= 500:
+            return AIRetryableError(f"{where} failed with status {code}")
+        return AIFatalError(f"{where} failed with status {code}", code)
+    return AIFatalError(f"{where} failed")
 
 
 def _jsonl(text: str) -> list[dict[str, Any]]:
@@ -48,6 +68,8 @@ class OpenAIClient:
         self._client = client or openai.OpenAI(
             api_key=settings.require("openai_api_key"),
             base_url=settings.openai_base_url,
+            timeout=OPENAI_TIMEOUT,
+            max_retries=OPENAI_MAX_RETRIES,
         )
         if client is not None:
             settings.require("openai_api_key")
@@ -56,6 +78,12 @@ class OpenAIClient:
     @property
     def embedding_model_id(self) -> str:
         return f"{self._settings.embedding_model}@{self._settings.embedding_dimensions}"
+
+    def _call[T](self, operation: str, model: str, fn: Callable[[], T]) -> T:
+        try:
+            return fn()
+        except openai.OpenAIError as exc:
+            raise _translate(operation, model, exc) from None
 
     def _log(self, operation: str, model: str, items: int) -> None:
         log.info("ai_call", extra={"operation": operation, "model": model, "items": items})
@@ -74,7 +102,11 @@ class OpenAIClient:
         for start in range(0, len(prepared), EMBEDDING_BATCH_SIZE):
             batch = prepared[start : start + EMBEDDING_BATCH_SIZE]
             self._log("embed", model, len(batch))
-            response = self._client.embeddings.create(model=model, input=batch, dimensions=dims)
+            response = self._call(
+                "embeddings",
+                model,
+                partial(self._client.embeddings.create, model=model, input=batch, dimensions=dims),
+            )
             data = sorted(response.data, key=lambda d: d.index)
             if len(data) != len(batch):
                 raise AIError(
@@ -113,14 +145,16 @@ class OpenAIClient:
     def _parse_distillation(self, output_text: str) -> Distillation:
         try:
             return Distillation.model_validate(json.loads(output_text))
-        except (ValueError, ValidationError) as exc:
+        except (ValueError, ValidationError):
             raise AIError(
                 f"model {self._settings.llm_model} returned an invalid distillation"
-            ) from exc
+            ) from None
 
     def distill(self, text: MaskedText, instructions: str) -> Distillation:
         self._log("distill", self._settings.llm_model, 1)
-        response = self._client.responses.create(**self._distill_body(text, instructions))
+        model = self._settings.llm_model
+        body = self._distill_body(text, instructions)
+        response = self._call("responses", model, lambda: self._client.responses.create(**body))
         return self._parse_distillation(response.output_text)
 
     def submit_distill_batch(self, items: Mapping[str, MaskedText], instructions: str) -> str:
@@ -139,28 +173,40 @@ class OpenAIClient:
         ]
         data = "\n".join([*lines, ""]).encode("utf-8")
         self._log("distill_batch_submit", self._settings.llm_model, len(lines))
-        uploaded = self._client.files.create(
-            file=("distill.jsonl", data, "application/jsonl"), purpose="batch"
+        model = self._settings.llm_model
+        uploaded = self._call(
+            "files",
+            model,
+            lambda: self._client.files.create(
+                file=("distill.jsonl", data, "application/jsonl"), purpose="batch"
+            ),
         )
-        batch = self._client.batches.create(
-            input_file_id=uploaded.id, endpoint="/v1/responses", completion_window="24h"
+        batch = self._call(
+            "batches",
+            model,
+            lambda: self._client.batches.create(
+                input_file_id=uploaded.id, endpoint="/v1/responses", completion_window="24h"
+            ),
         )
         return batch.id
 
     def collect_distill_batch(self, batch_id: str) -> BatchResults | None:
-        batch = self._client.batches.retrieve(batch_id)
+        model = self._settings.llm_model
+        batch = self._call("batches", model, lambda: self._client.batches.retrieve(batch_id))
         if batch.status in BATCH_RUNNING:
             return None
         if batch.status != "completed":
             raise BatchFailedError(f"batch {batch_id} ended with status {batch.status}")
         results: BatchResults = {}
         if batch.output_file_id:
-            text = self._client.files.content(batch.output_file_id).text
+            out_id = batch.output_file_id
+            text = self._call("files", model, lambda: self._client.files.content(out_id)).text
             for line in _jsonl(text):
                 custom_id, outcome = self._parse_batch_line(line)
                 results[custom_id] = outcome
         if batch.error_file_id:
-            text = self._client.files.content(batch.error_file_id).text
+            err_id = batch.error_file_id
+            text = self._call("files", model, lambda: self._client.files.content(err_id)).text
             for line in _jsonl(text):
                 custom_id, outcome = self._parse_batch_line(line)
                 results.setdefault(custom_id, outcome)
@@ -192,7 +238,9 @@ class OpenAIClient:
                 {"type": "input_image", "image_url": data_url, "detail": "auto"},
             ],
         }
-        response = self._client.responses.create(model=model, input=[message])
+        response = self._call(
+            "responses", model, lambda: self._client.responses.create(model=model, input=[message])
+        )
         return response.output_text.strip()
 
     def verify_models(self, *, probe_vision: bool = False) -> None:
@@ -210,14 +258,22 @@ class OpenAIClient:
             self._log("verify_model", name, 1)
             try:
                 self._client.models.retrieve(name)
-            except openai.NotFoundError as exc:
+            except openai.NotFoundError:
                 raise ModelCheckError(
                     f"{key} '{name}' was not found in the OpenAI account"
-                ) from exc
+                ) from None
+            except openai.PermissionDeniedError:
+                raise ModelCheckError(
+                    f"{key} '{name}' is not permitted for this OpenAI account"
+                ) from None
+            except openai.OpenAIError as exc:
+                raise _translate("models", name, exc) from None
         if probe_vision:
             try:
                 self.describe_image(PROBE_PNG, "Describe this image in one word.")
-            except openai.BadRequestError as exc:
+            except AIFatalError as exc:
+                if exc.status_code != 400:
+                    raise
                 raise ModelCheckError(
                     f"VISION_MODEL '{s.vision_model}' does not accept images"
-                ) from exc
+                ) from None

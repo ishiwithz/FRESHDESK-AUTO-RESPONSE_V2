@@ -9,9 +9,17 @@ from psycopg.rows import dict_row
 from kb_core.config import get_settings
 
 
-def connect(dsn: str | None = None) -> psycopg.Connection[dict[str, Any]]:
-    """Open a connection returning dict rows, with pgvector types registered."""
-    conn = psycopg.connect(dsn or get_settings().database_url, row_factory=dict_row)
+def connect(
+    dsn: str | None = None, *, autocommit: bool = False
+) -> psycopg.Connection[dict[str, Any]]:
+    """Open a connection returning dict rows, with pgvector types registered.
+
+    Services use ``autocommit=True`` (see kb_core.store); tests and scripts that manage
+    their own transaction keep the default.
+    """
+    conn = psycopg.connect(
+        dsn or get_settings().database_url, row_factory=dict_row, autocommit=autocommit
+    )
     try:
         register_vector(conn)
     except BaseException:

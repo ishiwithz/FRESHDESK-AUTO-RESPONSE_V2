@@ -49,6 +49,18 @@ class AIError(RuntimeError):
     """Base class for AI adapter failures."""
 
 
+class AIRetryableError(AIError):
+    """Transient failure (connection, timeout, rate limit, 5xx): the caller may retry later."""
+
+
+class AIFatalError(AIError):
+    """Permanent failure (bad request, auth, permission, not found): retrying will not help."""
+
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 class ModelCheckError(AIError):
     """A configured model is unavailable or unusable."""
 

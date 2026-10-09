@@ -5,7 +5,7 @@ import pytest
 
 from kb_core.config import Settings
 from kb_core.masking import MaskingUnavailableError
-from kb_core.search import ImageRef, SearchResult, full_text_candidates, search
+from kb_core.search import ImageRef, SearchResult, fts_query_text, full_text_candidates, search
 from tests.integration.search_corpus import seed_corpus
 from tests.support.fake_ai import FakeAI
 from tests.support.fake_masker import FakeMasker
@@ -143,3 +143,24 @@ def test_negated_terms_do_not_match_everything(db: Conn) -> None:
     got = full_text_candidates(db, "leave -2 days", "guide")
     assert ids["pay_tax"] not in got and ids["sol_eligibility"] not in got
     assert ids["leave_balance"] in got
+
+
+NOT_TERM_INPUTS = [
+    "Hi team - leave balance is not updated",
+    "Leave Application - Error when submitting",
+    "balance shows (-2)",
+    "01/10/2026 - 05/10/2026",
+    'Monitor is 24" wide and the leave balance screen shows wrong days',
+]
+
+
+@pytest.mark.parametrize("text", NOT_TERM_INPUTS)
+def test_ticket_text_never_produces_not_terms(db: Conn, text: str) -> None:
+    query = fts_query_text(db, text)
+    assert "!" not in query
+
+
+def test_unmatched_quote_still_matches_leave_balance(db: Conn) -> None:
+    ids = seed_corpus(db, FakeAI())
+    text = 'Monitor is 24" wide and the leave balance screen shows wrong days'
+    assert ids["leave_balance"] in full_text_candidates(db, text, "guide")

@@ -9,7 +9,14 @@ import openai
 import pytest
 import tiktoken
 
-from kb_core.ai import DISTILLATION_SCHEMA, AIError, Distillation, ModelCheckError
+from kb_core.ai import (
+    DISTILLATION_SCHEMA,
+    AIError,
+    AIFatalError,
+    AIRetryableError,
+    Distillation,
+    ModelCheckError,
+)
 from kb_core.ai_openai import OpenAIClient
 from kb_core.config import MissingSettingError, Settings
 from kb_core.masking import MaskedText, issue_masked_text
@@ -231,3 +238,98 @@ def test_verify_models_vision_probe() -> None:
 def test_client_requires_api_key() -> None:
     with pytest.raises(MissingSettingError, match="OPENAI_API_KEY"):
         OpenAIClient(settings())
+
+
+SECRET = "secret ticket words"
+
+
+def test_embeddings_500_is_retryable_without_input_text() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return json_response({"error": {"message": f"echo {SECRET}", "type": "x"}}, 500)
+
+    with pytest.raises(AIRetryableError) as exc:
+        make_client(handler).embed_texts([SECRET])
+    assert SECRET not in str(exc.value)
+    assert "500" in str(exc.value) and "text-embedding-3-large" in str(exc.value)
+    assert exc.value.__cause__ is None
+
+
+def test_responses_429_is_retryable_without_input_text() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return json_response({"error": {"message": "slow down", "type": "x"}}, 429)
+
+    with pytest.raises(AIRetryableError) as exc:
+        make_client(handler).distill(masked(SECRET), "x")
+    assert SECRET not in str(exc.value)
+    assert "429" in str(exc.value)
+
+
+def test_read_timeout_is_retryable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow", request=request)
+
+    with pytest.raises(AIRetryableError) as exc:
+        make_client(handler).embed_texts([SECRET])
+    assert SECRET not in str(exc.value)
+
+
+def test_connection_error_is_retryable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down", request=request)
+
+    with pytest.raises(AIRetryableError):
+        make_client(handler).embed_texts([SECRET])
+
+
+def test_401_is_fatal_without_input_text() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return json_response({"error": {"message": "bad key", "type": "x"}}, 401)
+
+    with pytest.raises(AIFatalError) as exc:
+        make_client(handler).distill(masked(SECRET), "x")
+    assert SECRET not in str(exc.value)
+    assert "401" in str(exc.value)
+
+
+def test_batch_calls_are_translated() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return json_response({"error": {"message": "boom", "type": "x"}}, 503)
+
+    client = make_client(handler)
+    with pytest.raises(AIRetryableError):
+        client.collect_distill_batch("batch_1")
+    with pytest.raises(AIRetryableError):
+        client.submit_distill_batch({"a": masked(SECRET)}, "x")
+
+
+def test_verify_models_403_names_env_key() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return json_response({"error": {"message": "no access", "type": "x"}}, 403)
+
+    with pytest.raises(ModelCheckError, match="EMBEDDING_MODEL"):
+        make_client(handler).verify_models()
+
+
+def test_verify_models_5xx_is_retryable() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return json_response({"error": {"message": "boom", "type": "x"}}, 500)
+
+    with pytest.raises(AIRetryableError):
+        make_client(handler).verify_models()
+
+
+def test_default_client_timeout_and_retries() -> None:
+    client = OpenAIClient(settings(openai_api_key="test-key"))
+    raw = client._client
+    assert (raw.timeout.read, raw.timeout.connect) == (60.0, 5.0)
+    assert raw.max_retries == 2
+
+
+def test_distill_invalid_output_does_not_chain_model_output() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return json_response(responses_body("not json " + SECRET))
+
+    with pytest.raises(AIError) as exc:
+        make_client(handler).distill(masked("x"), "x")
+    assert exc.value.__cause__ is None
+    assert exc.value.__suppress_context__ is True

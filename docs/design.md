@@ -304,7 +304,9 @@ from guide headings and bold UI terms, plus a hand-kept `allowlist.txt`.
 
 **Deferred (owner, 9 Oct 2026):** the country-specific formats in this table are not built in Phase 3. They
 will be added only when the owner asks for them as an improvement. Until then the common patterns (layer 2)
-and the ≥ 8-digit catch-all (layer 5) cover these identifiers.
+and the ≥ 8-digit catch-all (layer 5) are the only protection; identifiers written with separators (e.g. Brunei
+IC `01-234567`, SSS/TIN/Pag-IBIG, NPWP) must be caught by the common ID/phone patterns — Phase 3 includes them
+as must-mask tests.
 
 Money: amounts with a currency (LKR/Rs, BDT/Tk, BND/B$, PHP/₱, IDR/Rp, MVR/Rf, USD) or near pay words
 (salary, basic, allowance). Each pattern lives in its own small module with unit tests (positives and

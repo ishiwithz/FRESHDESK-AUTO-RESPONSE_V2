@@ -123,13 +123,29 @@ def _candidates(
     return lists
 
 
-_NEGATION = re.compile(r"(?<!\S)-+(?=\S)")
+_LOOSE_DASH = re.compile(r"(?<!\w)-+|-+(?!\w)")
+
+
+def clean_fts_text(text: str) -> str:
+    """Make ticket text safe for websearch_to_tsquery (full-text input only).
+
+    Dashes outside words would be read as NOT and double quotes as phrases; neither is
+    meant in ticket text, so dashes become spaces and quotes go. Hyphens inside words stay.
+    """
+    return _LOOSE_DASH.sub(" ", text.replace('"', ""))
+
+
+_TSQUERY_SQL = "SELECT replace(websearch_to_tsquery('english', %(t)s)::text, ' & ', ' | ') AS q"
+
+
+def fts_query_text(conn: Conn, text: str) -> str:
+    """The OR-ed tsquery text that full-text search would run for this ticket text."""
+    row = conn.execute(_TSQUERY_SQL, {"t": clean_fts_text(text)}).fetchone()
+    return str(row["q"])  # type: ignore[index]
 
 
 def _fts_ids(conn: Conn, where: str, text: str, params: dict[str, Any]) -> list[UUID]:
-    # websearch_to_tsquery reads a leading '-' as NOT; ticket text like "leave -2 days"
-    # is not a negation, so drop it (hyphens inside words stay).
-    text = _NEGATION.sub("", text)
+    text = clean_fts_text(text)
     params = {**params, "t": text}
     if conn.execute(_HAS_TERMS_SQL, {"t": text}).fetchone()["n"] > 0:  # type: ignore[index]
         return [r["id"] for r in conn.execute(_FTS_SQL.format(filter=where), params)]

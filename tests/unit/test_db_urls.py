@@ -53,3 +53,18 @@ def test_connect_closes_connection_when_vector_registration_fails(monkeypatch) -
     with pytest.raises(RuntimeError, match="no vector"):
         connect("postgresql://kb:pw@h:5433/kb_test")
     fake_conn.close.assert_called_once()
+
+
+def test_connect_passes_autocommit_to_psycopg(monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    def fake_connect(*args: object, **kwargs: object) -> Mock:
+        seen.update(kwargs)
+        return Mock()
+
+    monkeypatch.setattr("kb_core.db.psycopg.connect", fake_connect)
+    monkeypatch.setattr("kb_core.db.register_vector", Mock())
+    connect("postgresql://kb:pw@h:5433/kb_test", autocommit=True)
+    assert seen["autocommit"] is True
+    connect("postgresql://kb:pw@h:5433/kb_test")
+    assert seen["autocommit"] is False
