@@ -39,7 +39,7 @@ pytest · ruff · mypy · uv. Docker Compose with `pgvector/pgvector:pg17`.
 - Reset Admin password: `docker compose run --rm kb-admin reset-admin-password`
 - Tests: `pytest -q` (unit) · `pytest -q tests/integration` (needs Postgres) · `pytest tests/eval`
 - Lint/type: `ruff check . && ruff format --check . && mypy kb_core guide_ingestor ticket_ingestor admin_ui`
-- Build phases (0, 1, 2, 2b, 3, 4, 5): `docs/build-phases.md`
+- Build phases, in order (0, 1, 2, 3, 4, 5, 2b — the admin UI is built last): `docs/build-phases.md`
 
 ## How to work
 - Use plan mode for each phase: show the plan, wait for approval, then implement.

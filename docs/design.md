@@ -1,7 +1,8 @@
 # PeoplesHR Knowledge Base Services — Design Spec
 
 Status: approved design, 7 Oct 2026. Amended 7 Oct 2026: guide admin UI (§4.7, migration 0002),
-any-word full-text matching (§8). This file is the source of truth for the build.
+any-word full-text matching (§8). Amended 9 Oct 2026: masking uses common patterns for every country;
+country-specific formats deferred (§6). This file is the source of truth for the build.
 If the code and this file disagree, stop and ask before changing either.
 Choices made where this spec is silent are recorded in `docs/decisions.md`.
 
@@ -278,7 +279,9 @@ masker; the OpenAI adapter's ticket-related methods accept only `MaskedText`.
 Layers, in order:
 1. **Known values from Freshdesk**: requester name/email/phone, agent names, client company name, names of
    that company's other contacts. Exact, case-insensitive.
-2. **Patterns**: emails, phones, IDs, money, dates of birth (table below).
+2. **Patterns, common to every country**: emails; phone numbers in any format, with or without a country
+   code; ID-like codes mixing letters and digits (e.g. `A123456`, `123456789V`); money; dates of birth.
+   Country-specific formats (table below) are deferred — see the note under the table.
 3. **Per-client patterns**: optional regex per company for employee numbers (config table/file).
 4. **Name detection**: Presidio Analyzer + spaCy `en_core_web_lg`.
 5. **Catch-all**: any run of ≥ 8 digits not on the allow-list.
@@ -298,6 +301,10 @@ from guide headings and bold UI terms, plus a hand-kept `allowlist.txt`.
 | Philippines | +63 | PhilSys; TIN; SSS; PhilHealth; Pag-IBIG |
 | Indonesia | +62 | NIK (16 digits); NPWP; BPJS numbers |
 | Maldives | +960 | National ID (`A` + 6 digits) |
+
+**Deferred (owner, 9 Oct 2026):** the country-specific formats in this table are not built in Phase 3. They
+will be added only when the owner asks for them as an improvement. Until then the common patterns (layer 2)
+and the ≥ 8-digit catch-all (layer 5) cover these identifiers.
 
 Money: amounts with a currency (LKR/Rs, BDT/Tk, BND/B$, PHP/₱, IDR/Rp, MVR/Rf, USD) or near pay words
 (salary, basic, allowance). Each pattern lives in its own small module with unit tests (positives and

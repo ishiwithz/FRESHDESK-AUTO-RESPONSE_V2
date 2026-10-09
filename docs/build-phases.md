@@ -1,6 +1,7 @@
 # Build phases
 
-From the project kickoff, plus Phase 2b (guide admin UI, spec §4.7). The spec is `docs/design.md`;
+From the project kickoff, plus Phase 2b (guide admin UI, spec §4.7). Build order: 0, 1, 2, 3, 4, 5,
+then 2b (owner, 2026-10-09). The spec is `docs/design.md`;
 rules are in `CLAUDE.md`.
 
 ## How each phase runs
@@ -38,16 +39,12 @@ skipping, heading detection confirmed by the TOC, splitting rules (§4.3), speci
 header/footer text in any chunk. `search` CLI output that is easy to read (rank, score, heading path,
 first 200 chars).
 
-## Phase 2b — Guide admin UI (`kb-admin`)
-Spec §4.7 and migration 0002: `admin_ui` package (FastAPI + Jinja2), Admin seeding and
-`reset-admin-password`, email users (viewer), argon2id, lockout, server-side sessions, CSRF, security
-headers, upload / replace / remove / scan-now with `_removed/` archive and `guide_scan_requests`, the
-guide-ingestor request poll, audit log, Compose service with an explicit environment list. Tests per spec §11.
-
 ## Phase 3 — Masking
 `kb_core/masking/` with the five layers (§6), numbered placeholders, `MaskedText` type, allow-list
-(auto-built from guide headings and bold UI terms + `allowlist.txt`), one module per country pattern
-marked `verified=False`. Unit tests for every pattern (positives and near-misses) and a synthetic leak
+(auto-built from guide headings and bold UI terms + `allowlist.txt`), one module per common pattern
+(email, phone, ID-like code, money, date of birth) marked `verified=False`. Country-specific formats
+(spec §6 table) are deferred until the owner asks (decision 33). `MaskedText` already exists (Phase 1);
+Phase 3 replaces the refusing default masker. Unit tests for every pattern (positives and near-misses) and a synthetic leak
 test (fail if any fake name/ID/salary survives). Wire the leak check helper for LLM output.
 
 ## Phase 4 — Ticket ingestor
@@ -63,3 +60,9 @@ ago, resolved-not-closed (must be ignored). A test asserts the client has no non
 `tests/eval` harness (recall@5, first-correct rank, results saved per run) with an empty test-set
 template. README with setup, `.env`, commands, how to add a guide (via the admin page or the folder).
 `docs/decisions.md` kept current.
+
+## Phase 2b — Guide admin UI (`kb-admin`) — built last (owner, 2026-10-09)
+Spec §4.7 and migration 0002: `admin_ui` package (FastAPI + Jinja2), Admin seeding and
+`reset-admin-password`, email users (viewer), argon2id, lockout, server-side sessions, CSRF, security
+headers, upload / replace / remove / scan-now with `_removed/` archive and `guide_scan_requests`, the
+guide-ingestor request poll, audit log, Compose service with an explicit environment list. Tests per spec §11.
