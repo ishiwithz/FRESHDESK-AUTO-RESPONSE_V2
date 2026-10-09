@@ -152,3 +152,18 @@ def test_require_returns_plain_secret(clean_env: None, monkeypatch: pytest.Monke
     s = Settings(_env_file=None, database_url=URL)  # type: ignore[call-arg]
     assert s.require("openai_api_key") == "sk-test"
     assert s.require("database_url") == URL
+
+
+@pytest.mark.parametrize(
+    "value", ["# regional endpoint later (Singapore project)", "eu.api.openai.com", "ftp://x"]
+)
+def test_openai_base_url_must_be_http_url(clean_env, monkeypatch, value) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", value)
+    with pytest.raises(ValidationError, match="OPENAI_BASE_URL"):
+        Settings(_env_file=None, database_url=URL)
+
+
+def test_openai_base_url_accepts_https(clean_env, monkeypatch) -> None:
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://eu.api.openai.com/v1")
+    settings = Settings(_env_file=None, database_url=URL)
+    assert settings.openai_base_url == "https://eu.api.openai.com/v1"

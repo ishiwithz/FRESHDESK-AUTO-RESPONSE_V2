@@ -12,7 +12,11 @@ from kb_core.config import get_settings
 def connect(dsn: str | None = None) -> psycopg.Connection[dict[str, Any]]:
     """Open a connection returning dict rows, with pgvector types registered."""
     conn = psycopg.connect(dsn or get_settings().database_url, row_factory=dict_row)
-    register_vector(conn)
+    try:
+        register_vector(conn)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 

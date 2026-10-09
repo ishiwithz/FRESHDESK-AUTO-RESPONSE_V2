@@ -1,6 +1,8 @@
+from unittest.mock import Mock
+
 import pytest
 
-from kb_core.db import sqlalchemy_url
+from kb_core.db import connect, sqlalchemy_url
 from tests.support.testdb import build_test_dsn, require_test_db_name
 
 
@@ -42,3 +44,12 @@ def test_require_test_db_name_refuses_real_db() -> None:
     ]:
         with pytest.raises(ValueError):
             require_test_db_name(bad)
+
+
+def test_connect_closes_connection_when_vector_registration_fails(monkeypatch) -> None:
+    fake_conn = Mock()
+    monkeypatch.setattr("kb_core.db.psycopg.connect", lambda *a, **k: fake_conn)
+    monkeypatch.setattr("kb_core.db.register_vector", Mock(side_effect=RuntimeError("no vector")))
+    with pytest.raises(RuntimeError, match="no vector"):
+        connect("postgresql://kb:pw@h:5433/kb_test")
+    fake_conn.close.assert_called_once()

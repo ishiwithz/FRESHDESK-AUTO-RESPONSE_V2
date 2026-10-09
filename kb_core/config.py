@@ -7,6 +7,7 @@ from datetime import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 from pydantic import Field, SecretStr, field_validator
@@ -69,6 +70,16 @@ class Settings(BaseSettings):
     admin_ui_lockout_attempts: int = Field(default=5, ge=1)
     admin_ui_lockout_minutes: int = Field(default=15, ge=1)
     admin_ui_trusted_proxies: Annotated[list[str], NoDecode] = []
+
+    @field_validator("openai_base_url")
+    @classmethod
+    def _check_openai_base_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        parsed = urlparse(v)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+            raise ValueError("OPENAI_BASE_URL must be an http(s):// URL such as https://host/v1")
+        return v
 
     @field_validator("ticket_statuses", mode="before")
     @classmethod
