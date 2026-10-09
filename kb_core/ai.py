@@ -5,6 +5,7 @@ from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict
 
+from kb_core.config import Settings
 from kb_core.masking import MaskedText
 
 
@@ -83,3 +84,9 @@ class AIClient(Protocol):
     def collect_distill_batch(self, batch_id: str) -> BatchResults | None:
         """Return None while the batch is not finished."""
         ...
+
+
+def get_ai_client(settings: Settings) -> AIClient:
+    from kb_core.ai_openai import OpenAIClient
+
+    return OpenAIClient(settings)

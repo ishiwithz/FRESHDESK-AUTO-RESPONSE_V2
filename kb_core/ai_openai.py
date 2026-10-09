@@ -5,7 +5,8 @@ from __future__ import annotations
 import base64
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 import openai
 import tiktoken
@@ -15,6 +16,8 @@ from pydantic import ValidationError
 from kb_core.ai import (
     DISTILLATION_SCHEMA,
     AIError,
+    BatchFailedError,
+    BatchResults,
     Distillation,
     ModelCheckError,
 )
@@ -30,8 +33,15 @@ PROBE_PNG = base64.b64decode(
 )
 
 
+BATCH_RUNNING = frozenset({"validating", "in_progress", "finalizing"})
+
+
+def _jsonl(text: str) -> list[dict[str, Any]]:
+    return [json.loads(ln) for ln in text.splitlines() if ln.strip()]
+
+
 class OpenAIClient:
-    """Implements the embedding, distillation, vision and model-check parts of ``AIClient``."""
+    """OpenAI implementation of ``AIClient``."""
 
     def __init__(self, settings: Settings, client: openai.OpenAI | None = None) -> None:
         self._settings = settings
@@ -85,14 +95,12 @@ class OpenAIClient:
     def embed_masked(self, texts: Sequence[MaskedText]) -> list[list[float]]:
         return self._embed([m.text for m in texts])
 
-    def distill(self, text: MaskedText, instructions: str) -> Distillation:
-        model = self._settings.llm_model
-        self._log("distill", model, 1)
-        response = self._client.responses.create(
-            model=model,
-            instructions=instructions,
-            input=text.text,
-            text={
+    def _distill_body(self, text: MaskedText, instructions: str) -> dict[str, Any]:
+        return {
+            "model": self._settings.llm_model,
+            "instructions": instructions,
+            "input": text.text,
+            "text": {
                 "format": {
                     "type": "json_schema",
                     "name": "ticket_distillation",
@@ -100,11 +108,78 @@ class OpenAIClient:
                     "strict": True,
                 }
             },
-        )
+        }
+
+    def _parse_distillation(self, output_text: str) -> Distillation:
         try:
-            return Distillation.model_validate(json.loads(response.output_text))
+            return Distillation.model_validate(json.loads(output_text))
         except (ValueError, ValidationError) as exc:
-            raise AIError(f"model {model} returned an invalid distillation") from exc
+            raise AIError(
+                f"model {self._settings.llm_model} returned an invalid distillation"
+            ) from exc
+
+    def distill(self, text: MaskedText, instructions: str) -> Distillation:
+        self._log("distill", self._settings.llm_model, 1)
+        response = self._client.responses.create(**self._distill_body(text, instructions))
+        return self._parse_distillation(response.output_text)
+
+    def submit_distill_batch(self, items: Mapping[str, MaskedText], instructions: str) -> str:
+        if not items:
+            raise ValueError("cannot submit an empty batch")
+        lines = [
+            json.dumps(
+                {
+                    "custom_id": custom_id,
+                    "method": "POST",
+                    "url": "/v1/responses",
+                    "body": self._distill_body(text, instructions),
+                }
+            )
+            for custom_id, text in items.items()
+        ]
+        data = "\n".join([*lines, ""]).encode("utf-8")
+        self._log("distill_batch_submit", self._settings.llm_model, len(lines))
+        uploaded = self._client.files.create(
+            file=("distill.jsonl", data, "application/jsonl"), purpose="batch"
+        )
+        batch = self._client.batches.create(
+            input_file_id=uploaded.id, endpoint="/v1/responses", completion_window="24h"
+        )
+        return batch.id
+
+    def collect_distill_batch(self, batch_id: str) -> BatchResults | None:
+        batch = self._client.batches.retrieve(batch_id)
+        if batch.status in BATCH_RUNNING:
+            return None
+        if batch.status != "completed":
+            raise BatchFailedError(f"batch {batch_id} ended with status {batch.status}")
+        results: BatchResults = {}
+        if batch.output_file_id:
+            text = self._client.files.content(batch.output_file_id).text
+            for line in _jsonl(text):
+                custom_id, outcome = self._parse_batch_line(line)
+                results[custom_id] = outcome
+        if batch.error_file_id:
+            text = self._client.files.content(batch.error_file_id).text
+            for line in _jsonl(text):
+                custom_id, outcome = self._parse_batch_line(line)
+                results.setdefault(custom_id, outcome)
+        return results
+
+    def _parse_batch_line(self, line: dict[str, Any]) -> tuple[str, Distillation | str]:
+        custom_id = str(line.get("custom_id", ""))
+        error = line.get("error")
+        if error:
+            return custom_id, f"batch error {error.get('code', 'unknown')}"
+        response = line.get("response") or {}
+        status = response.get("status_code")
+        if status != 200:
+            return custom_id, f"batch request failed with status {status}"
+        try:
+            parsed = openai.types.responses.Response.model_validate(response.get("body"))
+            return custom_id, self._parse_distillation(parsed.output_text)
+        except (AIError, ValueError):
+            return custom_id, "batch response was not a valid distillation"
 
     def describe_image(self, png: bytes, context: str) -> str:
         model = self._settings.vision_model
