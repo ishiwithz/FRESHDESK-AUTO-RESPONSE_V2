@@ -94,6 +94,12 @@ def seed_corpus(conn: Conn, ai: FakeAI) -> dict[str, UUID]:
     c = _chunk_ids(conn, doc)
     ids["leave_application"], ids["leave_balance"], ids["abs_errors"] = c[0], c[1], c[2]
 
+    conn.execute(
+        "INSERT INTO kb_document_links (from_document, target_code, link_text) "
+        "VALUES (%s, 'HBS-HRM-SOL', %s)",
+        (doc, "Refer to the Document HBS-HRM-SOL (Eligibility Configurator)"),
+    )
+
     pay = publish_version(
         conn,
         NewDocument("guide", "HBS-HRM-PAY-UGD.pdf", "Payroll", "pay-v1", module_code="PAY"),

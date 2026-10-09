@@ -5,8 +5,9 @@ rank fusion -> hits with their images. Read-only: this module never writes or de
 """
 
 import re
+import string
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any, Literal
 from uuid import UUID
@@ -22,7 +23,10 @@ from kb_core.masking import Masker, default_masker
 RRF_K = 60
 CANDIDATES = 30
 MIN_RESULTS = 3
+MAX_LINKED = 2
+MIN_MESSAGE_WORDS = 3
 
+type Via = Literal["hybrid", "error_message", "linked"]
 type Conn = psycopg.Connection[dict[str, Any]]
 
 
@@ -170,15 +174,148 @@ def _load_hits(conn: Conn, fused: list[tuple[UUID, float]]) -> list[Hit]:
     return hits
 
 
+_EDGE_CHARS = (
+    string.punctuation
+    + string.whitespace
+    + "".join(map(chr, (0x2018, 0x2019, 0x201C, 0x201D, 0xAB, 0xBB)))
+)
+
+
+def normalise(text: str) -> str:
+    """Lower-case, collapse whitespace, strip surrounding punctuation/quotes per line."""
+    lines = (re.sub(r"\s+", " ", ln).strip(_EDGE_CHARS) for ln in text.lower().splitlines())
+    return "\n".join(ln for ln in lines if ln)
+
+
+def matching_message_lines(chunk_content: str, ticket_text: str) -> list[str]:
+    """Lines of an error-messages chunk (>= 3 words) found in the ticket, longest first."""
+    haystack = re.sub(r"\s+", " ", normalise(ticket_text))
+    found = [
+        ln
+        for ln in normalise(chunk_content).splitlines()
+        if len(ln.split()) >= MIN_MESSAGE_WORDS and ln in haystack
+    ]
+    return sorted(found, key=len, reverse=True)
+
+
+_ERROR_CHUNKS_SQL = (
+    "SELECT c.id, c.content FROM kb_chunks c WHERE c.is_active AND c.chunk_type = 'error_messages'"
+)
+
+_LINKED_SQL = """
+SELECT DISTINCT ON (t.id) c.id
+FROM kb_document_links l
+JOIN kb_documents t ON t.source_type = 'guide' AND t.status = 'active'
+     AND starts_with(t.source_id, l.target_code || '-')
+JOIN LATERAL (
+  SELECT c.id FROM kb_chunks c
+  WHERE c.document_id = t.id AND c.is_active AND c.chunk_type <> 'ticket'
+    AND NOT (c.id = ANY(%(exclude)s))
+  ORDER BY c.embedding <=> %(q)s LIMIT 1
+) c ON true
+WHERE l.from_document = ANY(%(docs)s)
+ORDER BY t.id
+"""
+
+
+def _fused(
+    conn: Conn, where: str, qvec: Any, text: str, params: dict[str, Any], module: str | None
+) -> list[tuple[UUID, float]]:
+    """Fused ranking for one source; widens to all modules when the module has < 3 chunks."""
+    if module:
+        scoped = _candidates(
+            conn,
+            where + " AND c.module_code = %(module)s",
+            qvec,
+            text,
+            {**params, "module": module},
+        )
+        fused = rrf(scoped)
+        if len(fused) >= MIN_RESULTS:
+            return fused
+    return rrf(_candidates(conn, where, qvec, text, params))
+
+
+def _ticket_fused(
+    conn: Conn,
+    qvec: Any,
+    text: str,
+    years: int,
+    module: str | None,
+    scope: str,
+    company_id: int | None,
+) -> list[tuple[UUID, float]]:
+    params: dict[str, Any] = {"years": years}
+    if scope == "all" or (scope == "same_company_first" and company_id is None):
+        return _fused(conn, _TICKET_FILTER, qvec, text, params, module)
+    if company_id is None:
+        return []
+    own = _fused(
+        conn,
+        _TICKET_FILTER + " AND c.company_id = %(company)s",
+        qvec,
+        text,
+        {**params, "company": company_id},
+        module,
+    )
+    if scope == "same_company":
+        return own
+    seen = {cid for cid, _ in own}
+    rest = [r for r in _fused(conn, _TICKET_FILTER, qvec, text, params, module) if r[0] not in seen]
+    return own + rest
+
+
+def _guide_order(
+    conn: Conn, hybrid: list[tuple[UUID, float]], text: str, k: int
+) -> list[tuple[UUID, float, Via]]:
+    scores = dict(hybrid)
+    boosted: list[tuple[int, UUID]] = []
+    for r in conn.execute(_ERROR_CHUNKS_SQL):
+        lines = matching_message_lines(r["content"], text)
+        if lines:
+            boosted.append((sum(len(ln) for ln in lines), r["id"]))
+    boosted.sort(key=lambda b: -b[0])
+    out: list[tuple[UUID, float, Via]] = [
+        (cid, scores.get(cid, 0.0), "error_message") for _, cid in boosted
+    ]
+    taken = {cid for cid, _, _ in out}
+    out += [(cid, sc, "hybrid") for cid, sc in hybrid if cid not in taken]
+    return out[:k]
+
+
+def _linked_ids(conn: Conn, qvec: Any, hits: list[Hit]) -> list[UUID]:
+    if not hits:
+        return []
+    params = {
+        "docs": list({h.document_id for h in hits}),
+        "q": qvec,
+        "exclude": [h.chunk_id for h in hits],
+    }
+    return [r["id"] for r in conn.execute(_LINKED_SQL, params)][:MAX_LINKED]
+
+
 def _run(
-    conn: Conn, qvec: Any, text: str, k_guides: int, k_tickets: int, years: int
+    conn: Conn,
+    qvec: Any,
+    text: str,
+    k_guides: int,
+    k_tickets: int,
+    years: int,
+    module: str | None = None,
+    scope: str = "all",
+    company_id: int | None = None,
 ) -> SearchResult:
     with conn.transaction():
         conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
-        guide_lists = _candidates(conn, _GUIDE_FILTER, qvec, text, {})
-        ticket_lists = _candidates(conn, _TICKET_FILTER, qvec, text, {"years": years})
-        guides = _load_hits(conn, rrf(guide_lists)[:k_guides])
-        tickets = _load_hits(conn, rrf(ticket_lists)[:k_tickets])
+        hybrid = _fused(conn, _GUIDE_FILTER, qvec, text, {}, module)
+        order = _guide_order(conn, hybrid, text, k_guides)
+        vias = {cid: via for cid, _, via in order}
+        guides = _load_hits(conn, [(cid, sc) for cid, sc, _ in order])
+        guides = [replace(h, via=vias[h.chunk_id]) for h in guides]
+        linked = _load_hits(conn, [(cid, 0.0) for cid in _linked_ids(conn, qvec, guides)])
+        guides += [replace(h, via="linked") for h in linked]
+        ticket_rank = _ticket_fused(conn, qvec, text, years, module, scope, company_id)
+        tickets = _load_hits(conn, ticket_rank[:k_tickets])
     return SearchResult(guides, tickets)
 
 
@@ -204,7 +341,18 @@ def search(
     own = conn is None
     db = conn if conn is not None else connect()
     try:
-        return _run(db, qvec, masked.text, k_guides, k_tickets, cfg.ticket_max_age_years)
+        module = module_code.strip().upper() if module_code else None
+        return _run(
+            db,
+            qvec,
+            masked.text,
+            k_guides,
+            k_tickets,
+            cfg.ticket_max_age_years,
+            module or None,
+            cfg.ticket_kb_scope,
+            company_id,
+        )
     finally:
         if own:
             db.close()

@@ -14,7 +14,7 @@ type Conn = psycopg.Connection[dict[str, Any]]
 
 
 def _settings() -> Settings:
-    return Settings(_env_file=None, database_url="postgresql://x")  # type: ignore[call-arg]
+    return Settings(_env_file=None, database_url="postgresql://x", ticket_kb_scope="all")  # type: ignore[call-arg]
 
 
 def _run(db: Conn, text: str, **kw: Any) -> tuple[SearchResult, FakeAI, FakeMasker, dict[str, Any]]:
@@ -113,7 +113,7 @@ def test_query_with_tsquery_syntax(db: Conn) -> None:
 
 def test_k_limits(db: Conn) -> None:
     res, *_ = _run(db, "leave balance", k_guides=1, k_tickets=1)
-    assert len(res.guides) == 1 and len(res.tickets) == 1
+    assert len([h for h in res.guides if h.via != "linked"]) == 1 and len(res.tickets) == 1
 
 
 def _add_guide_chunk(db: Conn, ai: FakeAI, content: str) -> Any:
