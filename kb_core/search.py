@@ -4,6 +4,7 @@ Pipeline: mask -> embed -> per-source vector + full-text candidates -> reciproca
 rank fusion -> hits with their images. Read-only: this module never writes or deletes.
 """
 
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date
@@ -84,8 +85,8 @@ SELECT id FROM c ORDER BY distance
 _FTS_SQL = """
 SELECT c.id
 FROM kb_chunks c,
-     to_tsquery('english', replace(websearch_to_tsquery('english', %(t)s)::text, ' & ', ' | '))
-       AS query
+     (SELECT replace(websearch_to_tsquery('english', %(t)s)::text, ' & ', ' | ')::tsquery)
+       AS q(query)
 WHERE {filter} AND c.tsv @@ query
 ORDER BY ts_rank_cd(c.tsv, query) DESC, c.id
 LIMIT %(n)s
@@ -113,9 +114,29 @@ def _candidates(
 ) -> list[list[UUID]]:
     base = {**params, "q": qvec, "t": text, "n": CANDIDATES}
     lists = [[r["id"] for r in conn.execute(_VECTOR_SQL.format(filter=where), base)]]
-    if conn.execute(_HAS_TERMS_SQL, {"t": text}).fetchone()["n"] > 0:  # type: ignore[index]
-        lists.append([r["id"] for r in conn.execute(_FTS_SQL.format(filter=where), base)])
+    lists.append(_fts_ids(conn, where, text, base))
     return lists
+
+
+_NEGATION = re.compile(r"(?<!\S)-+(?=\S)")
+
+
+def _fts_ids(conn: Conn, where: str, text: str, params: dict[str, Any]) -> list[UUID]:
+    # websearch_to_tsquery reads a leading '-' as NOT; ticket text like "leave -2 days"
+    # is not a negation, so drop it (hyphens inside words stay).
+    text = _NEGATION.sub("", text)
+    params = {**params, "t": text}
+    if conn.execute(_HAS_TERMS_SQL, {"t": text}).fetchone()["n"] > 0:  # type: ignore[index]
+        return [r["id"] for r in conn.execute(_FTS_SQL.format(filter=where), params)]
+    return []
+
+
+def full_text_candidates(
+    conn: Conn, text: str, source: Literal["guide", "ticket"], years: int = 5
+) -> list[UUID]:
+    """Top full-text chunk ids for one source (OR of terms, ranked by ts_rank_cd)."""
+    where = _GUIDE_FILTER if source == "guide" else _TICKET_FILTER
+    return _fts_ids(conn, where, text, {"t": text, "n": CANDIDATES, "years": years})
 
 
 def _load_hits(conn: Conn, fused: list[tuple[UUID, float]]) -> list[Hit]:

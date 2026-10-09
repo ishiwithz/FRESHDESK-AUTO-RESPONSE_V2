@@ -5,7 +5,7 @@ import pytest
 
 from kb_core.config import Settings
 from kb_core.masking import MaskingUnavailableError
-from kb_core.search import ImageRef, SearchResult, search
+from kb_core.search import ImageRef, SearchResult, full_text_candidates, search
 from tests.integration.search_corpus import seed_corpus
 from tests.support.fake_ai import FakeAI
 from tests.support.fake_masker import FakeMasker
@@ -74,7 +74,8 @@ def test_tickets_returned_with_closed_at(db: Conn) -> None:
     res, *_ = _run(db, "leave balance not showing")
     assert res.tickets
     assert all(h.source_id.startswith("T-") and h.closed_at is not None for h in res.tickets)
-    assert "T-42-old" not in {h.source_id for h in res.tickets}
+    got = {h.source_id for h in res.tickets}
+    assert "T-42-old" not in got and "T-42-edge" in got
 
 
 def test_search_masks_before_embedding(db: Conn) -> None:
@@ -112,4 +113,33 @@ def test_query_with_tsquery_syntax(db: Conn) -> None:
 
 def test_k_limits(db: Conn) -> None:
     res, *_ = _run(db, "leave balance", k_guides=1, k_tickets=1)
-    assert len(res.guides) <= 1 and len(res.tickets) <= 1
+    assert len(res.guides) == 1 and len(res.tickets) == 1
+
+
+def _add_guide_chunk(db: Conn, ai: FakeAI, content: str) -> Any:
+    from kb_core.store import NewChunk, NewDocument, publish_version
+
+    doc = publish_version(
+        db,
+        NewDocument("guide", "HBS-HRM-ABS-ZZZ.pdf", "Extra", "zzz", module_code="ABS"),
+        [NewChunk(0, "section", content, content, ai.embed_texts([content])[0], "9 Extra", None)],
+        ai.embedding_model_id,
+    )
+    return db.execute("SELECT id FROM kb_chunks WHERE document_id = %s", (doc,)).fetchone()["id"]  # type: ignore[index]
+
+
+def test_full_text_matches_stemmed_terms(db: Conn) -> None:
+    ai = FakeAI()
+    seed_corpus(db, ai)
+    cid = _add_guide_chunk(db, ai, "The employee record was agreed by the manager")
+    assert cid in full_text_candidates(db, "employee", "guide")
+    assert cid in full_text_candidates(db, "agreed", "guide")
+    full_text_candidates(db, '"check-in time"', "guide")
+
+
+def test_negated_terms_do_not_match_everything(db: Conn) -> None:
+    ai = FakeAI()
+    ids = seed_corpus(db, ai)
+    got = full_text_candidates(db, "leave -2 days", "guide")
+    assert ids["pay_tax"] not in got and ids["sol_eligibility"] not in got
+    assert ids["leave_balance"] in got
