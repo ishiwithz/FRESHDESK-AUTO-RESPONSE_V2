@@ -167,12 +167,12 @@ def _insert_document(
     return UUID(str(row["id"]))
 
 
-def _insert_chunk(conn: Conn, doc_id: UUID, chunk: NewChunk, embedding_model: str) -> None:
-    conn.execute(
+def _insert_chunk(conn: Conn, doc_id: UUID, chunk: NewChunk, embedding_model: str) -> UUID:
+    row = conn.execute(
         "INSERT INTO kb_chunks (document_id, chunk_index, chunk_type, heading_path, "
         "section_number, page_from, page_to, embed_text, content, module_code, company_id, "
         "closed_at, is_active, embedding, embedding_model, metadata) "
-        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, false, %s, %s, %s)",
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, false, %s, %s, %s) RETURNING id",
         (
             doc_id,
             chunk.chunk_index,
@@ -190,7 +190,9 @@ def _insert_chunk(conn: Conn, doc_id: UUID, chunk: NewChunk, embedding_model: st
             embedding_model,
             Jsonb(dict(chunk.metadata)),
         ),
-    )
+    ).fetchone()
+    assert row is not None
+    return UUID(str(row["id"]))
 
 
 def _deactivate_active(conn: Conn, source_type: str, source_id: str, reason: StatusReason) -> bool:
@@ -204,14 +206,76 @@ def _deactivate_active(conn: Conn, source_type: str, source_id: str, reason: Sta
     return bool(rows)
 
 
+def upsert_image(
+    conn: Conn,
+    image_hash: str,
+    kind: str,
+    description: str | None,
+    file_path: str,
+    model: str | None,
+) -> None:
+    """Insert the image if missing; a cached description is never replaced, only filled in."""
+    conn.execute(
+        "INSERT INTO kb_images (image_hash, kind, description, file_path, model) "
+        "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (image_hash) DO UPDATE SET "
+        "kind = EXCLUDED.kind, description = EXCLUDED.description, "
+        "file_path = EXCLUDED.file_path, model = EXCLUDED.model "
+        "WHERE kb_images.description IS NULL AND EXCLUDED.description IS NOT NULL",
+        (image_hash, kind, description, file_path, model),
+    )
+
+
+def cached_image_description(conn: Conn, image_hash: str) -> str | None:
+    row = conn.execute(
+        "SELECT description FROM kb_images WHERE image_hash = %s", (image_hash,)
+    ).fetchone()
+    return None if row is None else row["description"]
+
+
+def _insert_chunk_images(
+    conn: Conn, chunk_ids: Mapping[int, UUID], chunk_images: Mapping[int, Sequence[tuple[str, int]]]
+) -> None:
+    for chunk_index, images in chunk_images.items():
+        for image_hash, position in images:
+            conn.execute(
+                "INSERT INTO kb_chunk_images (chunk_id, image_hash, position) VALUES (%s, %s, %s)",
+                (chunk_ids[chunk_index], image_hash, position),
+            )
+
+
+def _insert_links(conn: Conn, doc_id: UUID, links: Sequence[tuple[str, str | None]]) -> None:
+    first_text: dict[str, str | None] = {}
+    for target_code, link_text in links:
+        first_text.setdefault(target_code, link_text)
+    for target_code, link_text in first_text.items():
+        conn.execute(
+            "INSERT INTO kb_document_links (from_document, target_code, link_text) "
+            "VALUES (%s, %s, %s)",
+            (doc_id, target_code, link_text),
+        )
+
+
 def publish_version(
-    conn: Conn, doc: NewDocument, chunks: Sequence[NewChunk], embedding_model: str
+    conn: Conn,
+    doc: NewDocument,
+    chunks: Sequence[NewChunk],
+    embedding_model: str,
+    *,
+    chunk_images: Mapping[int, Sequence[tuple[str, int]]] | None = None,
+    links: Sequence[tuple[str, str | None]] = (),
 ) -> UUID:
+    """Publish a new version atomically, with its chunk images and document links.
+
+    `chunk_images` maps a chunk index to (image_hash, position) pairs; every hash must already
+    be in `kb_images` or the whole publish fails and rolls back. `links` are (target_code,
+    link_text) pairs; the first text per target code is kept.
+    """
     with conn.transaction():
         _lock_source(conn, doc.source_type, doc.source_id)
         new_id = _insert_document(conn, doc, "inactive", None)
-        for chunk in chunks:
-            _insert_chunk(conn, new_id, chunk, embedding_model)
+        chunk_ids = {c.chunk_index: _insert_chunk(conn, new_id, c, embedding_model) for c in chunks}
+        _insert_chunk_images(conn, chunk_ids, chunk_images or {})
+        _insert_links(conn, new_id, links)
         _deactivate_active(conn, doc.source_type, doc.source_id, "superseded")
         conn.execute(
             "UPDATE kb_documents SET status = 'active', status_reason = NULL, updated_at = now() "
