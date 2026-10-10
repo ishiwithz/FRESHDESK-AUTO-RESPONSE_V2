@@ -112,6 +112,15 @@ def record_item(
     )
 
 
+def upsert_module(conn: Conn, code: str, name: str, *, overwrite_name: bool) -> None:
+    """Insert the module if missing; rename it only when `overwrite_name` (base guides)."""
+    on_conflict = "DO UPDATE SET name = EXCLUDED.name" if overwrite_name else "DO NOTHING"
+    conn.execute(
+        "INSERT INTO modules (code, name) VALUES (%s, %s) ON CONFLICT (code) " + on_conflict,
+        (code, name),
+    )
+
+
 def get_active(conn: Conn, source_type: str, source_id: str) -> ActiveDocument | None:
     row = conn.execute(
         "SELECT id, version, content_hash FROM kb_documents "
