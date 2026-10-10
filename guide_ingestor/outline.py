@@ -14,8 +14,9 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import pairwise
 
-from guide_ingestor.pdf_parse import ParsedDocument
+from guide_ingestor.pdf_parse import ParsedDocument, ParsedPage
 
 _RULE = re.compile(r"^[\s_]*_[\s_]*$")  # underscores and whitespace only, at least one underscore
 _FENCE = re.compile(r"^\s*```[\w+-]*\s*$")
@@ -23,13 +24,19 @@ _LIST_NUMBER = re.compile(r"^(\s*)(?:_(\d+)\._|\*\*(\d+)\.\*\*)(?=\s)")
 _PAGE_FOOTER = re.compile(r"^page\s+\d+\s+of\s+\d+$", re.IGNORECASE)
 _CONFIDENTIAL = re.compile(r"^external\s*\|\s*confidential$", re.IGNORECASE)
 _BLANK_RUNS = re.compile(r"\n{3,}")
-_DOC_CODE = re.compile(r"^(?P<prefix>HRM-HBS|HBS-HRM)-(?P<rest>\S+)")
-_CODE_PREFIXES = ("HRM-HBS", "HBS-HRM")
+# A guide code is HRM-HBS-<module>-UGD or HBS-HRM-<module>-UGD; some headers use an en dash or an
+# underscore (`HBS_HRM-WFT- UGD`), so those separators are accepted too.
+_DOC_CODE = re.compile(r"^(?P<a>HBS|HRM)(?P<sep>[-\u2013_])(?P<b>HRM|HBS)(?P<rest>[-\u2013_]\S*)")
+_CODE_LINE = re.compile(
+    r"^(?:HBS|HRM)[-\u2013_](?:HRM|HBS)[-\u2013_]\S*(?:\s+[A-Z]{2,5})?"
+    r"(?:\s+External\s*\|\s*Confidential)?\s*(?i:Page\s+\d+\s+of\s+\d+)?$"
+)
 
 _NUMBER = r"\d+(?:\.\d+)*"
 _NUMBER_ONLY = re.compile(rf"^{_NUMBER}\s*$")
 _NUMBER_PREFIX = re.compile(rf"^(?P<number>{_NUMBER})\s+(?P<title>\S.*)$")
 _LEADER_LINE = re.compile(r"^(?P<title>\S.*?)\s*(?:\.\s*){2,}(?P<page>\d+)\s*$")
+_MIN_LEADERLESS_PAIRS = 2  # title + page-number line pairs that make a page a contents page
 _FIGURE_LINE = re.compile(r"^(?:Figure|Table)\s+\d", re.IGNORECASE)
 _TOC_HEADINGS = frozenset({"table of contents", "contents"})
 _FIGURE_LIST_HEADINGS = frozenset(
@@ -47,6 +54,10 @@ _REVISION_HEADINGS = frozenset(
         "change history",
     }
 )
+_BREAK = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_COL_PLACEHOLDER = re.compile(r"^Col\d+$")
+_SEPARATOR_CELL = re.compile(r"^:?-+:?$")
+_REVISION_TABLE_ROWS = 3  # a Version/Author table shows both words within its first rows
 _NUMBERED_LINE = re.compile(rf"^(?P<number>{_NUMBER})(?P<dot>\.?)\s+(?P<rest>\S.*)$")
 _TITLE_WORDS_COMPARED = 4
 
@@ -111,14 +122,16 @@ def _code_variants(doc_code: str) -> tuple[str, ...]:
     match = _DOC_CODE.match(doc_code)
     if match is None:
         return (doc_code.casefold(),)
-    return tuple(f"{prefix}-{match['rest']}".casefold() for prefix in _CODE_PREFIXES)
+    a, sep, b, rest = match["a"], match["sep"], match["b"], match["rest"]
+    return (f"{a}{sep}{b}{rest}".casefold(), f"{b}{sep}{a}{rest}".casefold())
 
 
 def _is_furniture(line: str, codes: tuple[str, ...]) -> bool:
+    """Rule, page footer, confidentiality line, or a guide-code line (any guide's code)."""
     if _RULE.match(line):
         return True
     bare = _bare(line)
-    if _PAGE_FOOTER.match(bare) or _CONFIDENTIAL.match(bare):
+    if _PAGE_FOOTER.match(bare) or _CONFIDENTIAL.match(bare) or _CODE_LINE.match(bare):
         return True
     return bare.casefold().startswith(codes) if codes else False
 
@@ -175,48 +188,77 @@ def _toc_range(doc: ParsedDocument) -> range:
     if start is None:
         return range(0)
     end = start + 1
-    while end < len(doc.pages) and any(
-        _LEADER_LINE.match(line.strip()) for line in doc.pages[end].text.splitlines()
-    ):
+    while end < len(doc.pages) and _has_entries(doc.pages[end].text):
         end += 1
     return range(start, end)
 
 
-def _entry(title_line: str, pending_number: str | None) -> TocEntry | None:
-    match = _LEADER_LINE.match(title_line)
-    if match is None:
-        return None
-    title = match["title"].strip()
-    number = pending_number
+def _content_lines(text: str) -> list[str]:
+    """Stripped lines of plain page text without blanks, rules, footers and code lines."""
+    stripped = (raw.strip() for raw in text.splitlines())
+    return [line for line in stripped if line and not _is_furniture(line, ())]
+
+
+def _has_entries(text: str) -> bool:
+    """A contents page: dot-leader lines, or text lines each followed by a bare page number."""
+    lines = _content_lines(text)
+    if any(_LEADER_LINE.match(line) for line in lines):
+        return True
+    pairs = sum(
+        1
+        for line, after in pairwise(lines)
+        if _NUMBER_ONLY.match(after) and not _NUMBER_ONLY.match(line)
+    )
+    return pairs >= _MIN_LEADERLESS_PAIRS
+
+
+def _make_entry(number: str | None, title: str) -> TocEntry:
+    title = title.strip()
     if number is None and (prefixed := _NUMBER_PREFIX.match(title)):
         number, title = prefixed["number"], prefixed["title"].strip()
-    level = len(number.split(".")) if number else 1
-    return TocEntry(number, title, level)
+    return TocEntry(number, title, len(number.split(".")) if number else 1)
+
+
+def _toc_lines(doc: ParsedDocument) -> list[str]:
+    """Content lines of the contents pages, up to the list of figures/tables."""
+    lines: list[str] = []
+    for position in _toc_range(doc):
+        for line in _content_lines(doc.pages[position].text):
+            if _norm(line) in _FIGURE_LIST_HEADINGS:
+                return lines
+            if _norm(line) not in _TOC_HEADINGS:
+                lines.append(line)
+    return lines
 
 
 def parse_printed_toc(doc: ParsedDocument) -> list[TocEntry]:
     """Entries of the printed contents list, from the plain text of its pages (decision 48).
 
-    Three line shapes can be mixed: a number line followed by `Title ..... page`,
-    `1.1 Title ..... page`, and `Title ..... page` without a number. Figure/table lists are
-    ignored.
+    Four line shapes can be mixed: a number line followed by `Title ..... page`;
+    `1.1 Title ..... page`; `Title ..... page` without a number; and without dot leaders an
+    optional number line, a title line, then a line that is only the page number. A digits-only
+    line right after a title line is that title's page, unless a dot-leader line follows it (then
+    it is a section number). Figure/table lists are ignored.
     """
+    lines = _toc_lines(doc)
     entries: list[TocEntry] = []
-    pending: str | None = None
-    for position in _toc_range(doc):
-        for raw in doc.pages[position].text.splitlines():
-            line = raw.strip()
-            if not line:
-                continue
-            if _norm(line) in _FIGURE_LIST_HEADINGS:
-                return entries
-            if _NUMBER_ONLY.match(line):
-                pending = line
-                continue
-            entry = None if _FIGURE_LINE.match(line) else _entry(line, pending)
-            pending = None
-            if entry is not None:
-                entries.append(entry)
+    number: str | None = None
+    title: str | None = None
+    for index, line in enumerate(lines):
+        if _FIGURE_LINE.match(line):
+            number = title = None
+        elif _NUMBER_ONLY.match(line):
+            next_is_leader = index + 1 < len(lines) and _LEADER_LINE.match(lines[index + 1])
+            if title is not None and not next_is_leader:
+                entries.append(_make_entry(number, title))
+                number = title = None
+            else:
+                number, title = line, None
+        elif leader := _LEADER_LINE.match(line):
+            entries.append(_make_entry(number, leader["title"]))
+            number = title = None
+        else:
+            title = f"{title} {line}" if title else line
     return entries
 
 
@@ -275,8 +317,64 @@ def _is_revision_line(line: str) -> bool:
     return re.sub(r"[#*|]", "", line).strip().casefold() in _REVISION_HEADINGS
 
 
+def _cells(line: str) -> list[str] | None:
+    """Plain cell texts of a markdown table row, or None if the line is not a table row."""
+    text = line.strip()
+    if not text.startswith("|"):
+        return None
+    cells = (_BREAK.sub(" ", cell).replace("**", "").strip() for cell in text.strip("|").split("|"))
+    return [cell for cell in cells if cell and not _COL_PLACEHOLDER.match(cell)]
+
+
+def _holds_run(words: list[str], run: list[str]) -> bool:
+    size = len(run)
+    return any(words[i : i + size] == run for i in range(len(words) - size + 1))
+
+
+def _is_revision_row(line: str) -> bool:
+    """A table row whose cells spell a revision heading, e.g. `|Change|Col2|Control|`."""
+    cells = _cells(line)
+    if cells is None:
+        return False
+    words = " ".join(cells).casefold().split()
+    return any(_holds_run(words, heading.split()) for heading in _REVISION_HEADINGS)
+
+
+def _is_revision_table(lines: list[str], start: int) -> bool:
+    """A table block whose first rows have both a `Version` and an `Author` cell."""
+    rows = []
+    for line in lines[start:]:
+        cells = _cells(line)
+        if cells is None:
+            break
+        if not all(_SEPARATOR_CELL.match(cell) for cell in cells):
+            rows.append({cell.casefold() for cell in cells})
+    return any({"version", "author"} <= row for row in rows[:_REVISION_TABLE_ROWS])
+
+
 def _revision_index(lines: list[str], begin: int) -> int | None:
-    return next((i for i in range(begin, len(lines)) if _is_revision_line(lines[i])), None)
+    """First line from `begin` on that starts the revision history (R17).
+
+    Either a heading line (marked or not), a table row that spells one (the converter can fold
+    the heading into a table's header row), or the start of a Version/Author table.
+    """
+    for i in range(begin, len(lines)):
+        line = lines[i]
+        if _is_revision_line(line) or _is_revision_row(line):
+            return i
+        starts_table = line.strip().startswith("|") and (i == begin or not _is_row(lines[i - 1]))
+        if starts_table and _is_revision_table(lines, i):
+            return i
+    return None
+
+
+def _is_row(line: str) -> bool:
+    return line.strip().startswith("|")
+
+
+def _plain_revision_line(page: ParsedPage) -> str | None:
+    """Safety net: a whole line of the page's plain text that is a revision heading."""
+    return next((line.strip() for line in page.text.splitlines() if _is_revision_line(line)), None)
 
 
 def _first_heading_start(pages: list[list[str]], first: int) -> _Start | None:
@@ -296,12 +394,21 @@ def _toc_start(pages: list[list[str]], first: int, toc: list[TocEntry]) -> _Star
     return None
 
 
-def _last_page_index(pages: list[list[str]], start: _Start) -> tuple[int, str | None]:
+def _last_page_index(
+    pages: list[list[str]], start: _Start, nets: list[str | None]
+) -> tuple[int, str | None]:
+    """Position of the last body page and the line that ended the body.
+
+    When the markdown of a page shows no revision history but its plain text has a revision
+    heading line, the body ends before that page (never before the first body page).
+    """
     for index in range(start.index, len(pages)):
         lines = pages[index]
         first_line = start.line + 1 if index == start.index else 0
         cut = _revision_index(lines, first_line)
         if cut is None:
+            if nets[index] is not None and index > start.index:
+                return index - 1, nets[index]
             continue
         before = lines[first_line - 1 if index == start.index else 0 : cut]
         has_content = any(line.strip() for line in before)
@@ -325,7 +432,8 @@ def find_body(doc: ParsedDocument, toc: list[TocEntry]) -> BodyRange:
         start = _first_heading_start(pages, first)
     if start is None:
         raise ValueError("no body found: the guide has no heading after its front matter")
-    last, cut_heading = _last_page_index(pages, start)
+    nets = [_plain_revision_line(page) for page in doc.pages]
+    last, cut_heading = _last_page_index(pages, start, nets)
     return BodyRange(
         first_page=doc.pages[start.index].number,
         last_page=doc.pages[last].number,

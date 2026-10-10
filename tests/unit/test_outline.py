@@ -66,8 +66,8 @@ def test_clean_strips_the_other_prefix_of_the_code() -> None:
     assert clean_markdown(markdown, "HRM-HBS-XYZ-UGD") == "Body"
 
 
-def test_clean_without_a_doc_code_keeps_code_lines() -> None:
-    assert clean_markdown(f"{CODE}\nBody", None) == f"{CODE}\nBody"
+def test_clean_without_a_doc_code_still_strips_guide_code_lines() -> None:
+    assert clean_markdown(f"{CODE}\nBody", None) == "Body"
 
 
 def test_clean_collapses_blank_runs() -> None:
@@ -422,3 +422,159 @@ def test_document_versions_missing_keys_are_omitted() -> None:
     assert document_versions(_doc(_page(1, text="Version 10.2"))) == {
         "product_version": "Version 10.2"
     }
+
+
+# --- R17: revision history hidden in a table ---------------------------------------------------
+
+
+def _doc_with_last_page(markdown: str, text: str = "") -> ParsedDocument:
+    return _doc(
+        *_front_matter(),
+        _guide_page(5, "# **1 Overview**\n\nOverview text."),
+        _page(6, markdown, text),
+    )
+
+
+def _body_text(doc: ParsedDocument) -> str:
+    body = find_body(doc, _toc())
+    return "\n".join(page for _, page in body_pages(doc, body, CODE))
+
+
+def test_revision_heading_swallowed_into_a_table_header_row() -> None:
+    table = (
+        "|Change|Col2|Col3|Control|Col5|\n|---|---|---|---|---|\n"
+        "|**Version**|**Version**|**Date**|**Description**|**Author**<br>|\n"
+        "|1.0.0|1.0.0|31/03/2016|First|Jane Staff|\n"
+    )
+    doc = _doc_with_last_page(f"{RULE}\n\n{table}", "Change Control \n")
+    assert find_body(doc, _toc()).last_page == 5
+    text = _body_text(doc)
+    assert "Overview text." in text
+    assert "Jane Staff" not in text
+    assert "31/03/2016" not in text
+
+
+def test_revision_heading_in_two_header_cells_mid_page() -> None:
+    table = (
+        "|Change|Control|Col3|\n|---|---|---|\n"
+        "|**Version**|**Date**|**Author**|\n|1.0|2016|Jane Staff|\n"
+    )
+    doc = _doc_with_last_page(f"Last body words.\n\n{table}")
+    body = find_body(doc, _toc())
+    assert body.last_page == 6
+    text = _body_text(doc)
+    assert "Last body words." in text
+    assert "Jane Staff" not in text
+    assert "Version" not in text
+
+
+def test_version_author_table_without_a_heading() -> None:
+    table = (
+        "|**Version**|Date|Description|**Author**<br>|\n"
+        "|---|---|---|---|\n|1.0|2016|First|Jane Staff|\n"
+    )
+    doc = _doc_with_last_page(f"Closing words.\n\n{table}\nTrailing note")
+    text = _body_text(doc)
+    assert "Closing words." in text
+    assert "Jane Staff" not in text
+    assert "Version" not in text
+    assert "Trailing note" not in text
+
+
+def test_version_author_table_found_below_a_garbled_header_row() -> None:
+    table = (
+        "|a|b|c|d|\n|---|---|---|---|\n"
+        "|Version|Date|Description|Author|\n"
+        "|1.0|2016|First|Jane Staff|\n"
+    )
+    text = _body_text(_doc_with_last_page(f"Closing words.\n\n{table}"))
+    assert "Closing words." in text
+    assert "Jane Staff" not in text
+
+
+def test_plain_text_safety_net_ends_the_body_before_the_page() -> None:
+    doc = _doc_with_last_page(
+        "1.0.0 31/03/2016 Jane Staff first release", "x\nChange Control \ny\n"
+    )
+    body = find_body(doc, _toc())
+    assert body.last_page == 5
+    assert "Jane Staff" not in _body_text(doc)
+
+
+def test_ordinary_tables_do_not_end_the_body() -> None:
+    table = "|Option|Change|\n|---|---|\n|A|Version of the form|\n|B|Author field|\n"
+    doc = _doc_with_last_page(f"Words.\n\n{table}")
+    assert find_body(doc, _toc()).last_page == 6
+    assert "Author field" in _body_text(doc)
+
+
+# --- R19: any guide code line is furniture -----------------------------------------------------
+
+
+def test_clean_strips_any_guide_code_line_whatever_the_detected_code() -> None:
+    markdown = (
+        "Body one\n"
+        "HBS_HRM-WFT- UGD          Page 6 of 21\n"
+        "HRM\u2013HBS\u2013ABS\u2013UGD     Page 7 of 21\n"
+        "HBS-HRM-PA\u2013UGD\n"
+        "_____ HBS-HRM-LBT-\n"
+        "HRM-HBS-XYZ-UGD describes the module\n"
+        "Body two"
+    )
+    assert clean_markdown(markdown, "HRM-HBS-OTHER-UGD") == (
+        "Body one\nHRM-HBS-XYZ-UGD describes the module\nBody two"
+    )
+    assert clean_markdown(markdown, None) == clean_markdown(markdown, "HRM-HBS-OTHER-UGD")
+
+
+def test_doc_code_with_underscore_and_en_dash() -> None:
+    def code_of(header: str) -> str | None:
+        page = _page(2, "", f"{RULE}\n{RULE}\n{header}   \nbody")
+        return doc_code_from_pages(_doc(_page(1), page, page, page))
+
+    assert code_of("HBS_HRM-WFT- UGD") == "HBS_HRM-WFT-"
+    assert code_of("HBS-HRM-PA\u2013UGD") == "HBS-HRM-PA\u2013UGD"
+    assert code_of("HRM\u2013HBS\u2013ABS-UGD") == "HRM\u2013HBS\u2013ABS-UGD"
+
+
+# --- R20: leaderless contents ------------------------------------------------------------------
+
+LEADERLESS = (
+    "Table of Contents\nOverview \n9 \nAttendance \n10 \n1.1 \nAttendance Architecture \n10 \n"
+    "1.2 \nOperational Overview \n11 \n1.2.1 \nPlanning \n11 \n"
+)
+
+
+def test_parse_printed_toc_leaderless() -> None:
+    text = f"{CODE}    Page 3 of 9\n{LEADERLESS}Table of Figures\nFigure 1: Flow\n12\n"
+    assert parse_printed_toc(_doc(_page(1), _page(2, text=text))) == [
+        TocEntry(None, "Overview", 1),
+        TocEntry(None, "Attendance", 1),
+        TocEntry("1.1", "Attendance Architecture", 2),
+        TocEntry("1.2", "Operational Overview", 2),
+        TocEntry("1.2.1", "Planning", 3),
+    ]
+
+
+def test_parse_printed_toc_leaderless_over_pages_and_mixed_with_leaders() -> None:
+    doc = _doc(
+        _page(1),
+        _page(2, text=LEADERLESS),
+        _page(3, text="1.6 \nSystem Configuration \n26 \n1.6.1 \nSystem Parameters \n26 \n"),
+        _page(4, text="1 Overview\nBody text here\nmore text\n"),
+    )
+    assert parse_printed_toc(doc)[-2:] == [
+        TocEntry("1.6", "System Configuration", 2),
+        TocEntry("1.6.1", "System Parameters", 3),
+    ]
+    mixed = (
+        "Contents\n1 \nIntroduction ..... 3\nOverview\n9\n2 \nSetup ..... 9\n"
+        "Leftover\n3 \nUsers ..... 11\nWrapped title\nsecond line\n12\n"
+    )
+    assert parse_printed_toc(_doc(_page(1), _page(2, text=mixed))) == [
+        TocEntry("1", "Introduction", 1),
+        TocEntry(None, "Overview", 1),
+        TocEntry("2", "Setup", 1),
+        TocEntry("3", "Users", 1),
+        TocEntry(None, "Wrapped title second line", 1),
+    ]
