@@ -118,7 +118,7 @@ def _beyond_toc(line: str, titles: dict[str, str], confirmed: set[str]) -> _Head
     if match is None:
         return None
     number, title = match["number"], match["title"]
-    if title.endswith((".", "!", "?")) or len(title.split()) > _MAX_TITLE_WORDS:
+    if title.endswith((".", "!")) or len(title.split()) > _MAX_TITLE_WORDS:
         return None
     parts = number.count(".") + 1
     if (toc_title := titles.get(_normalise(title))) is not None and (parts > 1 or hashed):

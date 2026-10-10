@@ -452,7 +452,7 @@ def test_bold_number_with_bold_title_is_heading() -> None:
         "**1.1** Eligibility rules",  # title not bold
         "**1.1** **Eligibility rules apply.**",  # ends like a sentence
         "**1.1** **" + " ".join(["word"] * 13) + "**",  # more than 12 words
-        "### 1.1 Is this a question?",
+        "### 1.1 Done!",
     ],
 )
 def test_beyond_toc_title_must_look_like_a_title(line: str) -> None:
@@ -523,3 +523,23 @@ def test_one_column_table_with_several_rows_is_data() -> None:
     table = "|Col|\n|---|\n|a|\n|b|\n|c|"
     assert inline_note_tables(table) == table
     assert inline_note_tables("|Note|\n|---|\n|a|\n|b|") == "|Note|\n|---|\n|a|\n|b|"
+
+
+def test_question_title_is_a_heading() -> None:
+    toc = [TocEntry("1", "Overview", 1), TocEntry("1.9.9", "Approvals", 3)]
+    markdown = "\n\n".join(
+        [
+            "## **1 Overview**",
+            _prose("a"),
+            "**1.9.9** **Approvals**",
+            _prose("b"),
+            "**1.9.9.1** **What to approve?**",
+            _prose("c"),
+        ]
+    )
+    sections = _build(markdown, toc)
+    assert [(s.number, s.title, s.level) for s in sections][-1] == (
+        "1.9.9.1",
+        "What to approve?",
+        4,
+    )
