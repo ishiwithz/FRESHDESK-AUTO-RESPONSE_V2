@@ -73,7 +73,7 @@ Each run (daily via scheduler, or `scan` on demand):
    active and mark the old version + chunks inactive. 4. File removed → mark document + chunks inactive.
 5. Unchanged → skip, no API calls.
 - Module code: regex **search** `GUIDE_FILE_PATTERN` on the file name — default
-  `^(?:HBS-HRM|HRM-HBS)[-–](?P<module>[A-Za-z]+)(?:[-–](?P<country>PHIL|IDN|SL))?` (hyphen or en dash);
+  `^(?:HBS-HRM|HRM-HBS)[-–](?P<module>[A-Za-z]+)(?:[-–](?P<country>PHIL|IDN|SL)\b)?` (hyphen or en dash);
   the code is upper-cased (`HRM-HBS-MobileApp-QuickGuide.pdf` → `MOBILEAPP`). No match → skip and report;
   never guess. Module name = the guide's folder name; for a country variant the folder's ` - <Country>`
   suffix is dropped (`Payroll - Philippines` → `Payroll`) and a variant never overwrites the base module's
@@ -545,7 +545,7 @@ TICKET_KB_SCOPE=same_company
 TICKET_MAX_AGE_YEARS=5
 GUIDES_DIR=./data/user-guides
 IMAGES_DIR=./data/images
-GUIDE_FILE_PATTERN=^(?:HBS-HRM|HRM-HBS)[-–](?P<module>[A-Za-z]+)(?:[-–](?P<country>PHIL|IDN|SL))?
+GUIDE_FILE_PATTERN=^(?:HBS-HRM|HRM-HBS)[-–](?P<module>[A-Za-z]+)(?:[-–](?P<country>PHIL|IDN|SL)\b)?
 MAX_CHUNK_TOKENS=800
 TZ=Asia/Colombo
 DAILY_SYNC_TIME=02:00
