@@ -7,6 +7,8 @@ x-app: &app
   init: true
   environment:
     DATABASE_URL: postgresql://kb:${POSTGRES_PASSWORD}@postgres:5432/kb
+    GUIDES_DIR: /kb/user-guides
+    IMAGES_DIR: /kb/images
 
 services:
   postgres:

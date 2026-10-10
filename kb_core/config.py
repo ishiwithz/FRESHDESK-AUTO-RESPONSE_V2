@@ -49,9 +49,12 @@ class Settings(BaseSettings):
     ticket_include_private_notes: bool = False
     ticket_kb_scope: Literal["same_company", "same_company_first", "all"] = "same_company"
     ticket_max_age_years: int = Field(default=5, ge=1)
-    guides_dir: Path = Path("/kb/user-guides")
-    images_dir: Path = Path("/kb/images")
-    guide_file_pattern: str = r"HBS-HRM-(?P<module>[A-Z]+)-UGD"
+    guides_dir: Path = Path("./data/user-guides")
+    images_dir: Path = Path("./data/images")
+    guide_file_pattern: str = (
+        r"^(?:HBS-HRM|HRM-HBS)[-–](?P<module>[A-Za-z]+)"  # noqa: RUF001 (en dash is intended)
+        r"(?:[-–](?P<country>PHIL|IDN|SL)\b)?"  # noqa: RUF001
+    )
     max_chunk_tokens: int = Field(default=800, ge=1)
     tz: str = "Asia/Colombo"
     daily_sync_time: time = time(2, 0)

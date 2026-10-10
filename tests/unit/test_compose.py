@@ -39,6 +39,13 @@ def test_guides_mounted_read_only() -> None:
     assert "./data/images:/kb/images" in vols
 
 
+def test_containers_keep_their_data_paths() -> None:
+    env = compose["x-app"]["environment"]
+    assert env["GUIDES_DIR"] == "/kb/user-guides" and env["IMAGES_DIR"] == "/kb/images"
+    for name in ["migrate", "kb-guide-ingestor", "kb-ticket-ingestor"]:
+        assert compose["services"][name]["environment"] == env
+
+
 def test_ingestors_wait_for_migrate() -> None:
     for n in ["kb-guide-ingestor", "kb-ticket-ingestor"]:
         dep = compose["services"][n]["depends_on"]["migrate"]

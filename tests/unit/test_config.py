@@ -11,6 +11,7 @@ from kb_core.config import MissingSettingError, Settings
 
 REPO = Path(__file__).resolve().parents[2]
 URL = "postgresql://kb:pw@localhost:5433/kb"
+GUIDE_PATTERN = r"^(?:HBS-HRM|HRM-HBS)[-–](?P<module>[A-Za-z]+)(?:[-–](?P<country>PHIL|IDN|SL)\b)?"  # noqa: RUF001
 KEY_RE = re.compile(r"^([A-Z][A-Z0-9_]*)=", re.MULTILINE)
 
 
@@ -36,8 +37,8 @@ def test_defaults_match_spec(clean_env: None) -> None:
     assert s.ticket_include_private_notes is False
     assert s.ticket_kb_scope == "same_company"
     assert s.ticket_max_age_years == 5
-    assert s.guides_dir == Path("/kb/user-guides") and s.images_dir == Path("/kb/images")
-    assert s.guide_file_pattern == r"HBS-HRM-(?P<module>[A-Z]+)-UGD"
+    assert s.guides_dir == Path("./data/user-guides") and s.images_dir == Path("./data/images")
+    assert s.guide_file_pattern == GUIDE_PATTERN
     assert s.max_chunk_tokens == 800
     assert s.tz == "Asia/Colombo"
     assert (s.daily_sync_time, s.guide_scan_time) == (time(2, 0), time(1, 30))
@@ -65,10 +66,26 @@ def test_env_example_lists_spec_keys_in_order(clean_env: None) -> None:
 
 def test_env_example_loads(clean_env: None) -> None:
     s = Settings(_env_file=REPO / ".env.example")  # type: ignore[call-arg]
-    assert s.database_url == "postgresql://kb:@postgres:5432/kb"
+    assert s.database_url == "postgresql://kb:@localhost:5432/kb"
+    assert s.guides_dir == Path("./data/user-guides") and s.images_dir == Path("./data/images")
+    assert s.guide_file_pattern == Settings.model_fields["guide_file_pattern"].default
     assert s.openai_base_url is None and s.admin_ui_trusted_proxies == []
     assert s.admin_default_password is not None
     assert s.admin_default_password.get_secret_value() == "admin123"
+
+
+def test_guide_pattern_allows_country_group(clean_env: None) -> None:
+    s = Settings(_env_file=None, database_url=URL)  # type: ignore[call-arg]
+    compiled = re.compile(s.guide_file_pattern)
+    assert {"module", "country"} <= set(compiled.groupindex)
+    base = compiled.search("HBS-HRM-ABS-UGD V 2.5.1.pdf")
+    assert base is not None and base.group("module") == "ABS" and base.group("country") is None
+    dash = compiled.search("HRM-HBS–Payroll–PHIL User Guide.pdf")  # noqa: RUF001
+    assert dash is not None and dash.groupdict() == {"module": "Payroll", "country": "PHIL"}
+    app = compiled.search("HRM-HBS-MobileApp-QuickGuide.pdf")
+    assert app is not None and app.group("module") == "MobileApp" and app.group("country") is None
+    word = compiled.search("HRM-HBS-Payroll-SLIP.pdf")  # \b keeps 'SLIP' from reading as SL
+    assert word is not None and word.group("country") is None
 
 
 def test_crlf_env_file(clean_env: None, tmp_path: Path) -> None:
