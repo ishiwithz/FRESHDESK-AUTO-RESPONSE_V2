@@ -9,6 +9,7 @@ and lost table structure (the Page | Message appendix). Markers exist for embedd
 images only, and each carries the native image bytes and pixel size.
 """
 
+import logging
 import re
 import struct
 import tempfile
@@ -24,6 +25,8 @@ from pymupdf4llm.helpers import pymupdf_rag
 
 # `pymupdf` is only partly typed; this keeps strict mypy quiet without per-call ignores.
 _mu: Any = pymupdf
+
+log = logging.getLogger(__name__)
 
 _IMAGE_LINK = re.compile(r"!\[\]\(([^)\n]*)\)")
 _PICTURE_TEXT = re.compile(r"<!-- Start of picture text -->.*?<!-- End of picture text -->", re.S)
@@ -56,6 +59,9 @@ class ParsedPage:
 @dataclass(frozen=True)
 class ParsedDocument:
     pages: tuple[ParsedPage, ...]
+    # Embedded raster instances that got no marker: the converter drops images nested in a
+    # larger one, tiny ones, all but the 30 largest, and near-full-page ones before writing them.
+    unplaced_images: int = 0
 
 
 class PdfParser(Protocol):
@@ -181,6 +187,11 @@ class _PageImages:
                 return index
         return None
 
+    @property
+    def unplaced(self) -> int:
+        """Raster instances on the page that no written image matched."""
+        return len(self._rasters) - len(self._used)
+
     def _native_for(self, xref: int) -> bytes | None:
         if xref not in self._native:
             self._native[xref] = _native_png(self._doc, xref)
@@ -238,17 +249,24 @@ class PyMuPdf4LlmParser:
                     table_strategy="lines",
                     show_progress=False,
                 )
-                pages = tuple(
+                results = [
                     self._page(doc, chunk, Path(tmp), index, native)
                     for index, chunk in enumerate(chunks, start=1)
-                )
+                ]
         except Exception as exc:
             raise PdfParseError(f"{name}: the PDF could not be converted") from exc
         finally:
             doc.close()
-        if len(pages) != page_count:
+        if len(results) != page_count:
             raise PdfParseError(f"{name}: the PDF could not be converted")
-        return ParsedDocument(pages=pages)
+        pages = tuple(page for page, _ in results)
+        unplaced = {page.number: count for page, count in results if count}
+        if unplaced:
+            log.warning(
+                "unplaced images",
+                extra={"file": name, "count": sum(unplaced.values()), "pages": sorted(unplaced)},
+            )
+        return ParsedDocument(pages=pages, unplaced_images=sum(unplaced.values()))
 
     @staticmethod
     def _page(
@@ -257,12 +275,12 @@ class PyMuPdf4LlmParser:
         image_dir: Path,
         index: int,
         native: dict[int, bytes | None],
-    ) -> ParsedPage:
+    ) -> tuple[ParsedPage, int]:
         number = int(chunk["metadata"].get("page", index))
         page = doc[number - 1]
-        markdown, images = _convert_page(
-            chunk["text"], number, _PageImages(doc, page, image_dir, native)
-        )
-        return ParsedPage(
+        matcher = _PageImages(doc, page, image_dir, native)
+        markdown, images = _convert_page(chunk["text"], number, matcher)
+        parsed = ParsedPage(
             number=number, markdown=markdown, text=page.get_text("text"), images=images
         )
+        return parsed, matcher.unplaced

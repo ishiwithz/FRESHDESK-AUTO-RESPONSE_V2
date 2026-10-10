@@ -51,6 +51,10 @@ def test_every_raster_instance_has_one_marker(
     assert mismatches == {}, "page: (markers, images, raster instances)"
 
 
+def test_no_raster_is_left_unplaced(parsed: ParsedDocument) -> None:
+    assert parsed.unplaced_images == 0
+
+
 def test_page_34_images_have_native_sizes(parsed: ParsedDocument) -> None:
     page = parsed.pages[33]
     assert page.markdown.count("[[IMG:34:") == 3

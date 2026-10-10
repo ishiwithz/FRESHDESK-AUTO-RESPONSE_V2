@@ -1,3 +1,4 @@
+import logging
 import re
 from pathlib import Path
 from typing import Any
@@ -183,3 +184,52 @@ def test_layout_analyser_setting_is_restored(synthetic_pdf: bytes) -> None:
     with pytest.raises(PdfParseError):
         PyMuPdf4LlmParser().parse(b"not a pdf", "broken.pdf")
     assert pymupdf._get_layout is before
+
+
+def test_shape_overlapping_a_raster_adds_no_marker() -> None:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    raster = pymupdf.Rect(72, 140, 272, 240)
+    page.insert_image(raster, stream=_png(200, 100, (10, 120, 10)))
+    for i in range(3):  # a flowchart whose first box straddles the raster's lower edge
+        box = pymupdf.Rect(150 + i * 120, 215, 250 + i * 120, 265)
+        page.draw_rect(box, color=(0, 0, 0), fill=(0.8, 0.9, 1))
+        page.insert_textbox(box, f"Step {i}", fontname="helv", fontsize=10)
+        if i:
+            page.draw_line((box.x0 - 20, 240), (box.x0, 240), color=(0, 0, 0))
+
+    (only,) = PyMuPdf4LlmParser().parse(bytes(doc.tobytes()), "overlap.pdf").pages
+
+    assert only.markdown.count("[[IMG:") == 1
+    assert [(i.width, i.height) for i in only.images] == [(200, 100)]
+    assert "![](" not in only.markdown
+
+
+def _nested_raster_pdf() -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_image(pymupdf.Rect(72, 100, 272, 200), stream=_png(200, 100, (10, 120, 10)))
+    page.insert_image(pymupdf.Rect(100, 120, 140, 140), stream=_png(40, 20, (200, 10, 10)))
+    return bytes(doc.tobytes())
+
+
+def test_nested_raster_is_counted_as_unplaced(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="guide_ingestor.pdf_parse"):
+        parsed = PyMuPdf4LlmParser().parse(_nested_raster_pdf(), "nested.pdf")
+
+    (only,) = parsed.pages
+    assert only.markdown.count("[[IMG:") == 1
+    assert [(i.width, i.height) for i in only.images] == [(200, 100)]
+    assert parsed.unplaced_images == 1
+    (record,) = [r for r in caplog.records if r.getMessage() == "unplaced images"]
+    assert record.levelno == logging.WARNING
+    assert (record.file, record.count, record.pages) == ("nested.pdf", 1, [1])  # type: ignore[attr-defined]
+
+
+def test_no_warning_when_every_raster_is_placed(
+    synthetic_pdf: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="guide_ingestor.pdf_parse"):
+        parsed = PyMuPdf4LlmParser().parse(synthetic_pdf, "synthetic.pdf")
+    assert parsed.unplaced_images == 0
+    assert caplog.records == []
