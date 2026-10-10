@@ -33,3 +33,14 @@ def test_duplicate_lines_counted_once() -> None:
     assert matching_message_lines(content, "operation could not be completed") == [
         "operation could not be completed"
     ]
+
+
+def test_curly_apostrophe_and_en_dash_in_ticket_match_straight_message() -> None:
+    content = "Can't apply leave - balance is insufficient for this leave type."
+    ticket = (
+        "Client sees: Can\N{RIGHT SINGLE QUOTATION MARK}t apply leave "
+        "\N{EN DASH} balance is insufficient for this leave type."
+    )
+    assert matching_message_lines(content, ticket) == [
+        "can't apply leave - balance is insufficient for this leave type"
+    ]

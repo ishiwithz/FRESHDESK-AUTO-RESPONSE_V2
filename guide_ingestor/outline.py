@@ -17,6 +17,7 @@ from functools import lru_cache
 from itertools import pairwise
 
 from guide_ingestor.pdf_parse import ParsedDocument, ParsedPage
+from kb_core.text import normalise_heading_text
 
 _RULE = re.compile(r"^[\s_]*_[\s_]*$")  # underscores and whitespace only, at least one underscore
 _FENCE = re.compile(r"^\s*```[\w+-]*\s*$")
@@ -65,22 +66,6 @@ _DOCUMENT_VERSION = re.compile(r"\bV\s?\d+(?:\.\d+)+\b")
 _PRODUCT_VERSION = re.compile(r"\bVersion\s+\d+(?:\.\d+)*\b")
 _SENTENCE_VERSION = re.compile(r"\bversion of this document is\s+(\d+(?:\.\d+)+)\b", re.IGNORECASE)
 
-# Task 6 replaces this with `kb_core.text.normalise_typography`.
-_TYPOGRAPHY = {
-    0x2018: "'",  # curly single quotes
-    0x2019: "'",
-    0x201C: '"',  # curly double quotes
-    0x201D: '"',
-    0x2010: "-",  # hyphen, non-breaking hyphen, en dash, em dash, minus sign
-    0x2011: "-",
-    0x2013: "-",
-    0x2014: "-",
-    0x2212: "-",
-    0x00A0: " ",  # no-break space
-    0x2026: "...",  # ellipsis
-}
-_MARKUP = str.maketrans("", "", "#*_`|")
-
 
 @dataclass(frozen=True)
 class TocEntry:
@@ -110,12 +95,6 @@ class _Start:
 def _bare(line: str) -> str:
     """The line without surrounding whitespace and the emphasis/heading marks around it."""
     return line.strip(" \t_*#")
-
-
-def _norm(text: str) -> str:
-    """Comparison form: typography straightened, markup removed, lower case, one space."""
-    straight = text.translate(_TYPOGRAPHY).translate(_MARKUP)
-    return " ".join(straight.casefold().split())
 
 
 def _code_variants(doc_code: str) -> tuple[str, ...]:
@@ -181,7 +160,10 @@ def _toc_range(doc: ParsedDocument) -> range:
         (
             index
             for index, page in enumerate(doc.pages)
-            if index > 0 and any(_norm(line) in _TOC_HEADINGS for line in page.text.splitlines())
+            if index > 0
+            and any(
+                normalise_heading_text(line) in _TOC_HEADINGS for line in page.text.splitlines()
+            )
         ),
         None,
     )
@@ -224,9 +206,9 @@ def _toc_lines(doc: ParsedDocument) -> list[str]:
     lines: list[str] = []
     for position in _toc_range(doc):
         for line in _content_lines(doc.pages[position].text):
-            if _norm(line) in _FIGURE_LIST_HEADINGS:
+            if normalise_heading_text(line) in _FIGURE_LIST_HEADINGS:
                 return lines
-            if _norm(line) not in _TOC_HEADINGS:
+            if normalise_heading_text(line) not in _TOC_HEADINGS:
                 lines.append(line)
     return lines
 
@@ -276,7 +258,7 @@ def _toc_index(toc: tuple[TocEntry, ...]) -> _TocIndex:
     by_number: dict[str, tuple[TocEntry, list[str]]] = {}
     by_title: dict[str, TocEntry] = {}
     for entry in toc:
-        title = _norm(entry.title)
+        title = normalise_heading_text(entry.title)
         if entry.number is None:
             by_title.setdefault(title, entry)
         elif title:
@@ -292,7 +274,7 @@ def heading_match(line: str, toc: list[TocEntry]) -> TocEntry | None:
     `1. Overview of the screen` never qualify. Unnumbered entry: the whole line equals the title.
     `#` and emphasis are ignored.
     """
-    text = _norm(line)
+    text = normalise_heading_text(line)
     if not text:
         return None
     index = _toc_index(tuple(toc))
@@ -381,7 +363,7 @@ def _first_heading_start(pages: list[list[str]], first: int) -> _Start | None:
     for index in range(first, len(pages)):
         for number, line in enumerate(pages[index]):
             match = _MARKDOWN_HEADING.match(line.strip())
-            if match and _norm(match["title"]) not in _NOT_BODY_HEADINGS:
+            if match and normalise_heading_text(match["title"]) not in _NOT_BODY_HEADINGS:
                 return _Start(index, number, line.strip())
     return None
 

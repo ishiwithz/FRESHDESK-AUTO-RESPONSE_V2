@@ -19,6 +19,7 @@ from kb_core.ai import AIClient, get_ai_client
 from kb_core.config import Settings, get_settings
 from kb_core.db import connect
 from kb_core.masking import Masker, default_masker
+from kb_core.text import normalise_typography
 
 RRF_K = 60
 CANDIDATES = 30
@@ -199,8 +200,11 @@ _EDGE_CHARS = (
 
 
 def normalise(text: str) -> str:
-    """Lower-case, collapse whitespace, strip surrounding punctuation/quotes per line."""
-    lines = (re.sub(r"\s+", " ", ln).strip(_EDGE_CHARS) for ln in text.lower().splitlines())
+    """Straighten typography, lower-case, collapse whitespace, strip edge punctuation per line."""
+    lines = (
+        re.sub(r"\s+", " ", ln).strip(_EDGE_CHARS)
+        for ln in normalise_typography(text).lower().splitlines()
+    )
     return "\n".join(ln for ln in lines if ln)
 
 

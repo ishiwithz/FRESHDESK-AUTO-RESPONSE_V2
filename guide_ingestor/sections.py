@@ -15,7 +15,7 @@ from functools import cache
 import tiktoken
 
 from guide_ingestor.outline import TocEntry, heading_match
-from guide_ingestor.outline import _norm as _normalise  # Task 6 moves this to kb_core.text
+from kb_core.text import normalise_heading_text
 
 HEADING_ONLY_TOKENS = 25  # decision 41: a smaller own body means a heading-only section
 _ROOT = "PeoplesHR"
@@ -121,7 +121,9 @@ def _beyond_toc(line: str, titles: dict[str, str], confirmed: set[str]) -> _Head
     if title.endswith((".", "!")) or len(title.split()) > _MAX_TITLE_WORDS:
         return None
     parts = number.count(".") + 1
-    if (toc_title := titles.get(_normalise(title))) is not None and (parts > 1 or hashed):
+    if (toc_title := titles.get(normalise_heading_text(title))) is not None and (
+        parts > 1 or hashed
+    ):
         return _Heading(number, toc_title, parts, "b")
     if parts > 1 and number.rpartition(".")[0] in confirmed:
         return _Heading(number, title, parts, "c")
@@ -130,7 +132,7 @@ def _beyond_toc(line: str, titles: dict[str, str], confirmed: set[str]) -> _Head
 
 def _headings_numbered(lines: Sequence[str], toc: list[TocEntry]) -> list[_Heading | None]:
     """Decision 51: TOC match (a), outdated TOC number (b), level beyond the TOC (c); first only."""
-    titles = {_normalise(entry.title): entry.title for entry in reversed(toc)}
+    titles = {normalise_heading_text(entry.title): entry.title for entry in reversed(toc)}
     confirmed: set[str] = set()
     seen: set[tuple[str | None, str]] = set()
     result: list[_Heading | None] = []
@@ -143,7 +145,7 @@ def _headings_numbered(lines: Sequence[str], toc: list[TocEntry]) -> list[_Headi
             else _beyond_toc(line, titles, confirmed)
         )
         if heading is not None:
-            key = (heading.number, _normalise(heading.title))
+            key = (heading.number, normalise_heading_text(heading.title))
             if key in seen:
                 heading = None
             else:

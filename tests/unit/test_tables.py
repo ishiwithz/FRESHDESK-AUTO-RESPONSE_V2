@@ -1,0 +1,438 @@
+import re
+
+import pytest
+
+from guide_ingestor.sections import Section, count_tokens, split_section
+from guide_ingestor.tables import (
+    TableChunk,
+    error_message_chunks,
+    section_kind,
+    table_row_chunks,
+    text_outside_table,
+)
+
+PATH = "PeoplesHR > Absence Management > 8 Appendix > 8.1 Error Messages"
+LIMIT = 800
+
+
+def make_section(body: str, title: str = "Error Messages", path: str = PATH) -> Section:
+    return Section("8.1", title, 2, path, body, 10, 12)
+
+
+ERROR_TABLE = """\
+|**Page**|**Message**|
+|---|---|
+|Apply Leave / Apply Bulk<br>Leave|Acting person is on leave, please select another to<br>continue.|
+||Please select the Covering Employee.<br>Cannot apply for any more leave.|
+||Approval Process Failed. Please Retry.|
+|Define Leave Types|Leave type code already exists.|
+||Entitlement cannot be negative.|
+"""
+
+
+def embed_tokens(chunk: TableChunk) -> int:
+    return count_tokens(chunk.heading_path + "\n" + chunk.text)
+
+
+# --- error messages ---------------------------------------------------------------------------
+
+
+def test_error_messages_one_chunk_per_screen() -> None:
+    section = make_section(ERROR_TABLE)
+    assert section_kind(section, LIMIT) == "error_messages"
+    chunks = error_message_chunks(section)
+    assert [c.screen for c in chunks] == ["Apply Leave / Apply Bulk Leave", "Define Leave Types"]
+    assert all(c.chunk_type == "error_messages" for c in chunks)
+    first = chunks[0]
+    assert first.heading_path == PATH + " > Apply Leave / Apply Bulk Leave"
+    assert first.text == (
+        "Screen: Apply Leave / Apply Bulk Leave\n"
+        "Acting person is on leave, please select another to continue.\n"
+        "Please select the Covering Employee.\n"
+        "Cannot apply for any more leave.\n"
+        "Approval Process Failed. Please Retry."
+    )
+    assert chunks[1].text == (
+        "Screen: Define Leave Types\n"
+        "Leave type code already exists.\n"
+        "Entitlement cannot be negative."
+    )
+    assert all("|" not in c.text and "<br>" not in c.text for c in chunks)
+
+
+def test_typography_normalised() -> None:
+    body = (
+        "|Page|Message|\n|---|---|\n|Apply Leave|Can\N{RIGHT SINGLE QUOTATION MARK}t apply "
+        "\N{LEFT DOUBLE QUOTATION MARK}leave\N{RIGHT DOUBLE QUOTATION MARK} "
+        "\N{EN DASH} balance is low.|\n"
+    )
+    [chunk] = error_message_chunks(make_section(body))
+    assert chunk.text == 'Screen: Apply Leave\nCan\'t apply "leave" - balance is low.'
+
+
+def test_header_variants_are_error_tables() -> None:
+    for header in ("**Page**|**Message**", "Page|Message", "SCREEN | Message"):
+        body = f"|{header}|\n|---|---|\n|Home|Something went wrong here.|\n"
+        assert section_kind(make_section(body), LIMIT) == "error_messages"
+
+
+def test_fragment_join_rule() -> None:
+    body = (
+        "|Page|Message|\n|---|---|\n"
+        "|Home|Please check the<br>entered value<br>Done.<br>Retry later:<br>lower case start.<br>"
+        "Next one|\n"
+    )
+    [chunk] = error_message_chunks(make_section(body))
+    assert chunk.text.split("\n")[1:] == [
+        "Please check the entered value",
+        "Done.",
+        "Retry later:",
+        "lower case start.",
+        "Next one",
+    ]
+
+
+def test_message_wrapped_across_table_rows_is_joined() -> None:
+    body = (
+        "|Page|Message|\n|---|---|\n"
+        "|Home|Period should be within the range of|\n"
+        "||@parameter days.|\n"
+        "||Please check the value of|\n"
+        "||the field.|\n"
+        "||Done|\n"
+    )
+    [chunk] = error_message_chunks(make_section(body))
+    assert chunk.text.split("\n")[1:] == [
+        "Period should be within the range of @parameter days.",
+        "Please check the value of the field.",
+        "Done",
+    ]
+
+
+def test_highlight_tags_are_removed_from_paragraphs() -> None:
+    body = ERROR_TABLE + "\n<mark>Note:</mark> <mark>Shown on network failure.</mark>\n"
+    chunks = error_message_chunks(make_section(body))
+    assert chunks[-1].text.split("\n")[-1] == "Note: Shown on network failure."
+
+
+def test_error_message_paragraphs_continue_last_screen() -> None:
+    body = ERROR_TABLE + "\nFirst message. Second message.\n"
+    chunks = error_message_chunks(make_section(body))
+    assert [c.screen for c in chunks] == ["Apply Leave / Apply Bulk Leave", "Define Leave Types"]
+    assert chunks[1].text.split("\n")[-2:] == ["First message.", "Second message."]
+
+
+def test_paragraph_sentences_split_before_upper_case_or_bracket_only() -> None:
+    body = (
+        "|Page|Message|\n|---|---|\n|Home|Saved.|\n\n"
+        "Please select the leave From Date. Cannot edit this leave day.\n"
+        "Value must be 1.5 or more. [Contact HR] for help! ok then?\n"
+    )
+    [chunk] = error_message_chunks(make_section(body))
+    assert chunk.text.split("\n")[1:] == [
+        "Saved.",
+        "Please select the leave From Date.",
+        "Cannot edit this leave day.",
+        "Value must be 1.5 or more.",
+        "[Contact HR] for help! ok then?",
+    ]
+
+
+def test_paragraph_before_any_table_uses_section_title() -> None:
+    body = "Stray message here.\n\n" + ERROR_TABLE
+    chunks = error_message_chunks(make_section(body, title="Error Messages"))
+    assert chunks[0].screen == "Error Messages"
+    assert chunks[0].text == "Screen: Error Messages\nStray message here."
+
+
+def test_message_only_table_uses_section_title() -> None:
+    body = (
+        "|**Message**|\n|---|\n|Invalid employee number.|\n"
+        "|Record not found.<br>Contact support.|\n"
+    )
+    section = make_section(body, title="Error and Information Messages")
+    assert section_kind(section, LIMIT) == "error_messages"
+    [chunk] = error_message_chunks(section)
+    assert chunk.screen == "Error and Information Messages"
+    assert chunk.heading_path == PATH + " > Error and Information Messages"
+    assert chunk.text.split("\n")[1:] == [
+        "Invalid employee number.",
+        "Record not found.",
+        "Contact support.",
+    ]
+
+
+def test_page_event_message_table_is_not_error_messages() -> None:
+    body = (
+        "|Page|Event|Message|\n|---|---|---|\n"
+        "|Interview|Save|Interview saved successfully.|\n"
+        "|Interview|Delete|Interview deleted.|\n"
+    )
+    section = make_section(body)
+    assert section_kind(section, LIMIT) == "section"
+    assert error_message_chunks(section) == []
+
+
+def test_repeated_header_row_skipped() -> None:
+    body = (
+        ERROR_TABLE
+        + "\nSome text between.\n\n"
+        + "|**Page**|**Message**|\n|---|---|\n||Another message for the last screen.|\n"
+    )
+    chunks = error_message_chunks(make_section(body))
+    lines = [line for c in chunks for line in c.text.split("\n")]
+    assert "Page" not in lines and "Message" not in lines
+    assert not any("Page" in line and "Message" in line for line in lines)
+    last = chunks[-1]
+    assert last.screen == "Define Leave Types"
+    assert last.text.split("\n")[-2:] == [
+        "Some text between.",
+        "Another message for the last screen.",
+    ]
+
+
+def test_later_page_table_with_empty_page_cell_continues_last_screen() -> None:
+    # The next page's table arrives right after the previous one, its first row acting as header.
+    body = (
+        "|Page|Message|\n|---|---|\n|Home|First message here.|\n"
+        "||Second message here.|\n"
+        "|---|---|\n"
+        "||Third message here.|\n\n"
+        "|Page|Message|\n|---|---|\n||Fourth message here.|\n"
+    )
+    [chunk] = error_message_chunks(make_section(body))
+    assert chunk.screen == "Home"
+    assert chunk.text.split("\n")[1:] == [
+        "First message here.",
+        "Second message here.",
+        "Third message here.",
+        "Fourth message here.",
+    ]
+
+
+def test_headerless_continuation_table_after_text_continues_last_screen() -> None:
+    body = (
+        "|Page|Message|\n|---|---|\n|Home|First message here.|\n\n"
+        "Text in between.\n\n"
+        "||Second message here.|\n|---|---|\n|Reports|Report not found.|\n"
+    )
+    chunks = error_message_chunks(make_section(body))
+    assert [c.screen for c in chunks] == ["Home", "Reports"]
+    assert chunks[0].text.split("\n")[1:] == [
+        "First message here.",
+        "Text in between.",
+        "Second message here.",
+    ]
+
+
+def test_same_screen_name_twice_is_one_chunk() -> None:
+    body = "|Page|Message|\n|---|---|\n|Home|One here.|\n|Reports|Two here.|\n|Home|Three here.|\n"
+    chunks = error_message_chunks(make_section(body))
+    assert [c.screen for c in chunks] == ["Home", "Reports"]
+    assert chunks[0].text.split("\n")[1:] == ["One here.", "Three here."]
+
+
+def test_long_screen_is_split_into_chunks_within_limit() -> None:
+    rows = "".join(f"||Message number {i} " + "word " * 30 + "end.|\n" for i in range(40))
+    body = "|Page|Message|\n|---|---|\n|Home|First message here.|\n" + rows
+    chunks = error_message_chunks(make_section(body), max_tokens=200)
+    assert len(chunks) > 1
+    assert {c.screen for c in chunks} == {"Home"}
+    for chunk in chunks:
+        assert chunk.text.startswith("Screen: Home\n")
+        assert embed_tokens(chunk) <= 200
+    lines = [line for c in chunks for line in c.text.split("\n") if not line.startswith("Screen:")]
+    assert len(lines) == 41
+
+
+def test_error_table_wins_over_size() -> None:
+    rows = "".join(f"|Screen {i}|" + "Long message words here. " * 40 + "|\n" for i in range(6))
+    section = make_section("|Page|Message|\n|---|---|\n" + rows)
+    assert count_tokens(section.body) > LIMIT
+    assert section_kind(section, LIMIT) == "error_messages"
+
+
+MERGED_CELLS = """\
+|Col1|Page|Col3|Col4|Message|Col6|
+|---|---|---|---|---|---|
+|Apply<br>Leave|Apply|Apply|<br>|Person is on leave, please select another to||
+|Apply<br>Leave|Leave|Leave|Leave|continue.|continue.|
+|Apply<br>Leave|Leave|Leave||Please select the Covering Employee.||
+||||<br>|The leave cannot be taken consecutively with previous||
+||||<br>|leave.|leave.|
+|||||Your approving person has not been set.||
+|Col1|Col2|Col3|Col4|Please select the leave From Date.|Col6|
+|---|---|---|---|---|---|
+|||||Cannot edit this leave day.||
+||Reject Leave|||Leave application rejected.||
+|Define Leave Types|Define|Define||Leave type code exists.||
+"""
+
+
+def test_merged_cell_converter_shape() -> None:
+    # The converter repeats a merged cell in every column it spans and labels bare columns ColN.
+    section = make_section(MERGED_CELLS)
+    assert section_kind(section, LIMIT) == "error_messages"
+    chunks = error_message_chunks(section)
+    assert [c.screen for c in chunks] == [
+        "Apply Leave",
+        "Reject Leave",
+        "Define Leave Types",
+    ]
+    assert chunks[0].text.split("\n")[1:] == [
+        "Person is on leave, please select another to continue.",
+        "Please select the Covering Employee.",
+        "The leave cannot be taken consecutively with previous leave.",
+        "Your approving person has not been set.",
+        "Please select the leave From Date.",
+        "Cannot edit this leave day.",
+    ]
+    assert chunks[1].text.split("\n")[1:] == ["Leave application rejected."]
+
+
+def test_placeholder_columns_do_not_hide_other_table_shapes() -> None:
+    body = "|Col1|Page|Page|Event|Message|\n|---|---|---|---|---|\n|x|Home|Home|Save|Saved ok.|\n"
+    assert section_kind(make_section(body), LIMIT) == "section"
+
+
+def test_wrapped_screen_name_and_ragged_rows() -> None:
+    body = "|Page|Message|\n|---|---|\n|Apply<br>Bulk   Leave|A message here.|\n|Short row only|\n"
+    chunks = error_message_chunks(make_section(body))
+    assert chunks[0].screen == "Apply Bulk Leave"
+
+
+# --- large tables -----------------------------------------------------------------------------
+
+HEADER = "|**Parameter Name**|**Description**|**Result**|**If Null Value**|"
+SEPARATOR = "|---|---|---|---|"
+
+
+def parameter_rows(count: int, words: int = 30) -> list[str]:
+    return [
+        f"|PARAM_{i:03d}|Controls option number {i} of the leave policy "
+        + "and applies to every employee " * (words // 6)
+        + f"<br>second line {i}|Yes or No|Treated as No|"
+        for i in range(count)
+    ]
+
+
+def parameter_table(count: int, words: int = 30) -> str:
+    return "\n".join([HEADER, SEPARATOR, *parameter_rows(count, words)]) + "\n"
+
+
+def make_table_section(body: str) -> Section:
+    return Section("7", "Leave Entitlement Parameters", 1, PATH, body, 136, 140)
+
+
+def test_large_table_split_with_header_repeated() -> None:
+    section = make_table_section(parameter_table(40))
+    assert count_tokens(section.body) > LIMIT
+    assert section_kind(section, LIMIT) == "table_rows"
+    chunks = table_row_chunks(section, LIMIT)
+    assert len(chunks) >= 4
+    for chunk in chunks:
+        assert chunk.chunk_type == "table_rows"
+        assert chunk.screen is None
+        assert chunk.heading_path == PATH
+        lines = chunk.text.split("\n")
+        assert lines[:2] == [HEADER, SEPARATOR]
+        assert 1 <= len(lines) - 2 <= 10
+        assert embed_tokens(chunk) <= LIMIT
+    rows = [line for c in chunks for line in c.text.split("\n")[2:]]
+    assert rows == parameter_rows(40)
+
+
+def test_group_is_cut_at_ten_rows_when_rows_are_short() -> None:
+    rows = [f"|P{i}|d|r|n|" for i in range(25)]
+    table = "\n".join([HEADER, SEPARATOR, *rows]) + "\n"
+    # With a lot of prose around it, the table is not the main content: ordinary section.
+    prose = make_table_section(table + "Padding sentence here. " * 120)
+    assert section_kind(prose, LIMIT) == "section"
+    only = make_table_section(table)
+    assert section_kind(only, 150) == "table_rows"
+    sizes = [len(c.text.split("\n")) - 2 for c in table_row_chunks(only, 150)]
+    assert sizes == [10, 10, 5]
+
+
+def test_repeated_header_and_separator_rows_inside_table_are_dropped() -> None:
+    rows = parameter_rows(30)
+    body = "\n".join([HEADER, SEPARATOR, *rows[:15], "", HEADER, SEPARATOR, *rows[15:]]) + "\n"
+    chunks = table_row_chunks(make_table_section(body), LIMIT)
+    got = [line for c in chunks for line in c.text.split("\n")[2:]]
+    assert got == rows
+
+
+def test_small_table_stays_section() -> None:
+    section = make_table_section(parameter_table(3, words=6))
+    assert count_tokens(section.body) < LIMIT
+    assert section_kind(section, LIMIT) == "section"
+    assert table_row_chunks(section, LIMIT) == []
+
+
+def test_mostly_prose_with_a_table_stays_section() -> None:
+    prose = "This paragraph explains the leave policy in some detail. " * 90
+    section = make_table_section(prose + "\n\n" + parameter_table(5, words=12))
+    assert count_tokens(section.body) > LIMIT
+    assert section_kind(section, LIMIT) == "section"
+
+
+def test_table_with_some_prose_is_table_rows_and_prose_is_kept_aside() -> None:
+    intro = "The parameters below control how entitlements are calculated."
+    outro = "Contact support if a parameter is missing."
+    section = make_table_section(f"{intro}\n\n{parameter_table(40)}\n{outro}\n")
+    assert section_kind(section, LIMIT) == "table_rows"
+    chunks = table_row_chunks(section, LIMIT)
+    assert all(intro not in c.text and outro not in c.text for c in chunks)
+    residual = text_outside_table(section)
+    assert residual is not None
+    assert residual.heading_path == section.heading_path
+    assert residual.body.split("\n\n")[0] == intro
+    assert residual.body.strip().endswith(outro)
+    assert "PARAM_" not in residual.body
+    assert split_section(residual, LIMIT)  # goes through the ordinary splitter
+
+
+def test_no_outside_text_means_no_residual_section() -> None:
+    assert text_outside_table(make_table_section(parameter_table(40))) is None
+
+
+def test_single_row_over_limit_is_split_by_sentences() -> None:
+    sentences = [f"Sentence number {i} explains one rule of the policy." for i in range(60)]
+    big = f"|PARAM_BIG|{' '.join(sentences)}|Yes or No|Treated as No|"
+    rows = [*parameter_rows(5, words=12), big, *parameter_rows(3, words=12)]
+    section = make_table_section("\n".join([HEADER, SEPARATOR, *rows]) + "\n")
+    chunks = table_row_chunks(section, 300)
+    assert chunks
+    for chunk in chunks:
+        assert chunk.text.startswith(HEADER + "\n" + SEPARATOR + "\n")
+        assert embed_tokens(chunk) <= 300
+    pattern = re.compile(r"\|PARAM_BIG\|(.*)\|Yes or No\|Treated as No\|")
+    parts = [
+        m[1] for c in chunks for line in c.text.split("\n")[2:] if (m := pattern.fullmatch(line))
+    ]
+    assert len(parts) > 1
+    assert " ".join(parts).split() == " ".join(sentences).split()
+    for sentence in sentences:  # every sentence stays whole inside one piece
+        assert sum(sentence in part for part in parts) == 1
+
+
+def test_unsplittable_row_is_still_emitted() -> None:
+    body = "\n".join([HEADER, SEPARATOR, "|P|" + "x" * 3000 + "|r|n|", "|Q|short|r|n|"]) + "\n"
+    chunks = table_row_chunks(make_table_section(body), 100)
+    assert any("x" * 3000 in c.text for c in chunks)
+    assert any("|Q|short|r|n|" in c.text for c in chunks)
+
+
+@pytest.mark.parametrize("body", ["", "No table here at all, just words in a section body."])
+def test_no_table_no_chunks(body: str) -> None:
+    section = make_section(body)
+    assert section_kind(section, LIMIT) == "section"
+    assert error_message_chunks(section) == []
+    assert table_row_chunks(section, LIMIT) == []
+    assert text_outside_table(section) is None
+
+
+def test_table_row_chunks_of_non_table_section_is_empty() -> None:
+    section = make_table_section("Plain text. " * 400)
+    assert section_kind(section, LIMIT) == "section"
+    assert table_row_chunks(section, LIMIT) == []
