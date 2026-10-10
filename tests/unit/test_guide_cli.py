@@ -15,6 +15,8 @@ import guide_ingestor.cli as cli
 from guide_ingestor.naming import DuplicateGuideError
 from guide_ingestor.scan import ScanSummary
 from kb_core.config import Settings
+from kb_core.masking import MaskingUnavailableError
+from kb_core.search import SearchResult
 from tests.support.fake_ai import FakeAI
 
 runner = CliRunner()
@@ -144,3 +146,44 @@ def test_serve_verifies_models_before_scheduling_and_does_not_connect(
 
     assert result.exit_code == 0, result.output
     assert events == [("verify", True), "guide_ingestor"]
+
+
+def test_search_prints_results_and_passes_its_arguments(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn = Mock()
+    monkeypatch.setattr(cli, "connect", lambda dsn, autocommit: conn)
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def fake_search(*args: Any, **kwargs: Any) -> SearchResult:
+        calls.append((args, kwargs))
+        return SearchResult([], [])
+
+    monkeypatch.setattr(cli, "search_kb", fake_search)
+
+    result = runner.invoke(
+        cli.app, ["search", "leave balance", "--company", "42", "--module", "abs"]
+    )
+
+    assert result.exit_code == 0, result.output
+    assert result.stdout == "GUIDES\n(none)\n\nTICKETS\n(none)\n"
+    [(args, kwargs)] = calls
+    assert args == ("leave balance", 42, "abs")
+    assert kwargs["conn"] is conn and kwargs["settings"] is wired
+    assert isinstance(kwargs["ai"], FakeAI)
+    conn.close.assert_called_once_with()
+
+
+def test_search_explains_the_masking_gate(wired: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "connect", lambda dsn, autocommit: Mock())
+
+    def gated(*args: Any, **kwargs: Any) -> SearchResult:
+        raise MaskingUnavailableError("masking not built")
+
+    monkeypatch.setattr(cli, "search_kb", gated)
+
+    result = runner.invoke(cli.app, ["search", "leave balance"])
+
+    assert result.exit_code == 2
+    assert result.stderr == "Search needs personal-data masking, which arrives in Phase 3.\n"
+    assert result.stdout == ""

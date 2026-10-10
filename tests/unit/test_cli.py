@@ -29,11 +29,6 @@ def test_help_lists_commands(app: typer.Typer, commands: list[str]) -> None:
 @pytest.mark.parametrize(
     ("app", "args", "phase"),
     [
-        (
-            guide,
-            ["search", "leave balance not showing", "--company", "42", "--module", "ABS"],
-            "Phase 2",
-        ),
         (ticket, ["sync"], "Phase 4"),
         (ticket, ["sync", "--date", "2026-10-06"], "Phase 4"),
         (ticket, ["ticket", "12345", "--dry-run"], "Phase 4"),

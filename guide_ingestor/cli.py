@@ -12,6 +12,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from guide_ingestor.naming import DuplicateGuideError
 from guide_ingestor.pdf_parse import PyMuPdf4LlmParser
+from guide_ingestor.present import format_results
 from guide_ingestor.scan import (
     GuidesFolderMissingError,
     ScanSummary,
@@ -22,7 +23,9 @@ from kb_core.ai import get_ai_client
 from kb_core.config import Settings, get_settings
 from kb_core.db import connect
 from kb_core.logs import configure_logging
-from kb_core.service import not_implemented, run_forever
+from kb_core.masking import MaskingUnavailableError
+from kb_core.search import search as search_kb
+from kb_core.service import run_forever
 
 app = typer.Typer(help="Guide ingestor.", no_args_is_help=True)
 log = logging.getLogger(__name__)
@@ -103,4 +106,13 @@ def search(
     module: str | None = typer.Option(None, "--module"),
 ) -> None:
     """Search the knowledge base."""
-    not_implemented("search", "Phase 2")
+    s = get_settings()
+    configure_logging(s.log_level)
+    ai = get_ai_client(s)
+    try:
+        with closing(connect(s.database_url, autocommit=True)) as conn:
+            result = search_kb(text, company, module, conn=conn, ai=ai, settings=s)
+    except MaskingUnavailableError:
+        typer.echo("Search needs personal-data masking, which arrives in Phase 3.", err=True)
+        raise typer.Exit(2) from None
+    typer.echo(format_results(result))
