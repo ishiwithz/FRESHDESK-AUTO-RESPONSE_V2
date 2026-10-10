@@ -1,7 +1,9 @@
 # Build phases
 
 From the project kickoff, plus Phase 2b (guide admin UI, spec §4.7). Build order: 0, 1, 2, 3, 4, 5,
-then 2b (owner, 2026-10-09). The spec is `docs/design.md`;
+then 2b (owner, 2026-10-09).
+**Delivery 1** (owner, 2026-10-10) = Phase 2 + Phase 3 on the machine's PostgreSQL, run natively with `uv`;
+Phase 2b is deferred as a later improvement (decisions 35–38). The spec is `docs/design.md`;
 rules are in `CLAUDE.md`.
 
 ## How each phase runs
@@ -61,7 +63,7 @@ ago, resolved-not-closed (must be ignored). A test asserts the client has no non
 template. README with setup, `.env`, commands, how to add a guide (copy it into the guides folder; the admin page arrives in Phase 2b).
 `docs/decisions.md` kept current.
 
-## Phase 2b — Guide admin UI (`kb-admin`) — built last (owner, 2026-10-09)
+## Phase 2b — Guide admin UI (`kb-admin`) — deferred: a later improvement (owner, 2026-10-10)
 Spec §4.7 and migration 0002: `admin_ui` package (FastAPI + Jinja2), Admin seeding and
 `reset-admin-password`, email users (viewer), argon2id, lockout, server-side sessions, CSRF, security
 headers, upload / replace / remove / scan-now with `_removed/` archive and `guide_scan_requests`, the

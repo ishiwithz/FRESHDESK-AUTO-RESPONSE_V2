@@ -2,7 +2,9 @@
 
 Status: approved design, 7 Oct 2026. Amended 7 Oct 2026: guide admin UI (§4.7, migration 0002),
 any-word full-text matching (§8). Amended 9 Oct 2026: masking uses common patterns for every country;
-country-specific formats deferred (§6). This file is the source of truth for the build.
+country-specific formats deferred (§6). Amended 10 Oct 2026 (Delivery 1): the machine's PostgreSQL,
+native `uv run` services, guide subfolders and file-name rule, `scripts/` for a fresh database (§2, §4.1,
+§4.6, §9, §10); the admin UI is deferred (§1). This file is the source of truth for the build.
 If the code and this file disagree, stop and ask before changing either.
 Choices made where this spec is silent are recorded in `docs/decisions.md`.
 
@@ -17,7 +19,8 @@ In scope:
 - `kb-ticket-ingestor`: loads Freshdesk tickets **closed** the previous day.
 - `kb_core`: shared package for masking, chunking, embedding, storage and search.
 - `kb_core.search()`: the function the reply service will call (the reply service itself is out of scope).
-- `kb-admin`: a small web page where the single `Admin` account uploads, replaces and removes user
+- `kb-admin` (**deferred** — a later improvement, not part of Delivery 1): a small web page where the
+  single `Admin` account uploads, replaces and removes user
   guides; staff with official email accounts can view the guide list and ingest status (§4.7).
 
 Out of scope now: the reply service, ticket/answer review UI, webhooks, Redis/queues, Kubernetes, history backfill
@@ -28,12 +31,12 @@ Out of scope now: the reply service, ticket/answer review UI, webhooks, Redis/qu
 | Topic | Decision |
 | --- | --- |
 | Sources | PeoplesHR user guides (PDF) + Freshdesk tickets with status **Closed (5) only**. Resolved (4) tickets are never used. |
-| Language / runtime | Python 3.12; Docker Compose locally |
-| Database | PostgreSQL 17 + pgvector 0.8+; hybrid search (vector + Postgres full-text) |
+| Language / runtime | Python 3.12; services run natively on the host with `uv run`; Docker Compose only provides the throwaway test database (Delivery 1) |
+| Database | PostgreSQL 17+ (Delivery 1: the machine's PostgreSQL 18) + pgvector 0.8+; hybrid search (vector + Postgres full-text). A fresh database is created with `scripts/` (§10). |
 | AI provider | OpenAI API for embeddings, ticket distillation and image descriptions, in dev and prod |
-| Guide location | Folder; written only by `kb-admin` (upload / replace / remove), mounted read-only into `kb-guide-ingestor`; new / changed / removed files detected by SHA-256 |
-| Guide admin UI | `kb-admin` web page (§4.7). Only the single `Admin` account changes guides and manages users; email users (`@peopleshr.com`, `@hsenidbiz.com`) view only. Served as HTTP behind the company reverse proxy, which provides HTTPS. |
-| Guide module | From the file name pattern `HBS-HRM-<MODULE>-UGD` (e.g. `ABS` = Absence). All guides follow it. |
+| Guide location | Folder `GUIDES_DIR` with one subfolder per module, one PDF each; loaded by `scan` (Delivery 1: once); new / changed / removed files detected by SHA-256. Writing it through `kb-admin` is deferred with §4.7. |
+| Guide admin UI | **Deferred** (later improvement). `kb-admin` web page (§4.7). Only the single `Admin` account changes guides and manages users; email users (`@peopleshr.com`, `@hsenidbiz.com`) view only. Served as HTTP behind the company reverse proxy, which provides HTTPS. |
+| Guide module | From the file name: the first code after `HBS-HRM` or `HRM-HBS` (`ABS`, `PAY`, `MOBILEAPP`, …); a country suffix (`PHIL`, `IDN`, `SL`) is kept as metadata, so country variants share the base module. Module names come from the folder names (§4.1). |
 | Guide scope | Shared by all clients; no company tag |
 | Ticket sync | Daily at 02:00 Asia/Colombo: tickets **closed during the previous calendar day** (Asia/Colombo), ~80–100/day. Automatic catch-up of missed days. No history backfill now. |
 | Ticket content | Description + **public** replies only. Agents' private notes are ignored. Attachments ignored. |
@@ -64,21 +67,26 @@ containers with different commands (`kb-guide-ingestor`, `kb-ticket-ingestor`, `
 
 ### 4.1 Folder scan and change detection
 Each run (daily via scheduler, or `scan` on demand):
-1. List every `*.pdf` in `GUIDES_DIR`, compute SHA-256.
+1. List every `*.pdf` directly in `GUIDES_DIR` and in its first-level subfolders (one folder per module),
+   compute SHA-256.
 2. New file → ingest. 3. Same name, new hash → ingest as new version, then in ONE transaction make it
    active and mark the old version + chunks inactive. 4. File removed → mark document + chunks inactive.
 5. Unchanged → skip, no API calls.
-- Module code: regex **search** (not full match) `HBS-HRM-(?P<module>[A-Z]+)-UGD` on the file name.
-  No match → skip and report; never guess. `modules` table maps code → name (seed `ABS` → `Absence`;
-  unknown codes are inserted with name = code and reported).
-- Only files directly in `GUIDES_DIR` are listed; subfolders (including `_removed/`) are never scanned.
+- Module code: regex **search** `GUIDE_FILE_PATTERN` on the file name — default
+  `^(?:HBS-HRM|HRM-HBS)[-–](?P<module>[A-Za-z]+)(?:[-–](?P<country>PHIL|IDN|SL))?` (hyphen or en dash);
+  the code is upper-cased (`HRM-HBS-MobileApp-QuickGuide.pdf` → `MOBILEAPP`). No match → skip and report;
+  never guess. Module name = the guide's folder name; for a country variant the folder's ` - <Country>`
+  suffix is dropped (`Payroll - Philippines` → `Payroll`) and a variant never overwrites the base module's
+  name. The country goes into the document metadata (`country`). The scan inserts or updates `modules` rows.
+- Only `GUIDES_DIR` and its first-level subfolders are listed; deeper folders and `_removed/` are never
+  scanned. Two guides with the same file name are an error (the file name is the document `source_id`).
 - A file whose name has only inactive versions (e.g. removed, then uploaded again) is ingested as the next
   version number (`max(version) + 1`), never reusing a number.
 - Scans never overlap: every scan holds a Postgres session advisory lock (one fixed key) for its whole run.
   Scheduled and CLI scans wait for the lock; the request-poll job skips its turn while it is held.
 - Each file is read into memory once; its SHA-256 and the parse use the same bytes, so a file replaced
   during a scan is simply picked up by the next scan.
-- Scan requests from `kb-admin` (§4.7): `serve` polls `guide_scan_requests` every
+- (Deferred with §4.7.) Scan requests from `kb-admin`: `serve` polls `guide_scan_requests` every
   `GUIDE_REQUEST_POLL_SECONDS` (30). If any are `pending`, it takes the lock, marks all pending requests
   `running`, runs one normal scan, then marks them `done` (with `run_id`) or `failed` (with the error).
   Requests that arrive during a scan wait for the next poll. On startup, requests left `running` by a crash
@@ -125,11 +133,19 @@ Each run (daily via scheduler, or `scan` on demand):
 - Flowcharts drawn as Word shapes are vector graphics → ignored (deferred).
 
 ### 4.6 Measured facts from the sample guide (use as test expectations)
-`HBS-HRM-ABS-UGD.pdf` (Absence): 152 pages, Word-generated, tagged PDF. TOC pp. 3–5, list of figures
-after it. ~119 numbered sections, ~37,500 tokens of body text, median section ~145 tokens, 33 heading-only
-sections, 10 sections > 800 tokens (largest: 3.2.2.3 Leave Type ~2,700; 3.3.1 Leave Application ~1,900).
-22 unique large images (screenshots, mostly pp. 115–128 Dashboards), ~94 unique small images.
-26 figures, mostly vector flowcharts. Chapter 7 tables pp. 139–145. Appendix A pp. 146 onward.
+`HBS-HRM-ABS-UGD.pdf` (Absence), the copy in `data/user-guides` (document V 2.5.1, cover "Version 10"):
+148 pages, Word-generated, no PDF bookmarks. Printed Table of Contents from p. 3 (a number line, then a
+title line with dot leaders), followed by the list of figures. Running header: underscore rule lines and
+the doc code `HRM-HBS-ABS-UGD`; footer: rule, doc code and `Page N of 148`. Numbered headings such as
+`2.4.5 Disciplinary Module` (pymupdf4llm marks them `#` or `##` inconsistently — use the number, confirmed
+by the TOC). Chapter 7 "Leave Entitlement Parameters" table from p. 136 (Parameter Name | Description |
+Result | If Null Value). Appendix A "8.1 Error and Information Messages" pp. 143–146 (Page | Message; an
+empty Page cell continues the previous screen; messages wrap inside a cell). The revision history is the
+final "Change Control" table (Version | Date | Description | Author — staff names; skipped). 23 unique
+large images (≥ 300×150) and 89 small ones. Section, token and heading-only counts for this version are
+re-measured in Phase 2 and recorded here.
+Across all 50 guides: 2,166 pages; 49 have a printed Table of Contents; `HRM-HBS-MobileApp-QuickGuide.pdf`
+has none and uses unnumbered headings.
 Tolerate ±10% on counts in tests.
 
 ### 4.7 Guide admin UI (`kb-admin`)
@@ -512,7 +528,7 @@ Verify model names against the OpenAI API at startup (`models.retrieve`) and fai
 `.env` keys (provide `.env.example`):
 ```
 POSTGRES_PASSWORD=
-DATABASE_URL=postgresql://kb:${POSTGRES_PASSWORD}@postgres:5432/kb
+DATABASE_URL=postgresql://kb:${POSTGRES_PASSWORD}@localhost:5432/kb
 OPENAI_API_KEY=
 OPENAI_BASE_URL=                 # regional endpoint later (Singapore project)
 EMBEDDING_MODEL=text-embedding-3-large
@@ -527,9 +543,9 @@ TICKET_STATUSES=5
 TICKET_INCLUDE_PRIVATE_NOTES=false
 TICKET_KB_SCOPE=same_company
 TICKET_MAX_AGE_YEARS=5
-GUIDES_DIR=/kb/user-guides
-IMAGES_DIR=/kb/images
-GUIDE_FILE_PATTERN=HBS-HRM-(?P<module>[A-Z]+)-UGD
+GUIDES_DIR=./data/user-guides
+IMAGES_DIR=./data/images
+GUIDE_FILE_PATTERN=^(?:HBS-HRM|HRM-HBS)[-–](?P<module>[A-Za-z]+)(?:[-–](?P<country>PHIL|IDN|SL))?
 MAX_CHUNK_TOKENS=800
 TZ=Asia/Colombo
 DAILY_SYNC_TIME=02:00
@@ -568,9 +584,17 @@ peopleshr-kb/
 ├── guide_ingestor/  __main__.py cli.py scan.py pdf_parse.py sections.py images.py
 ├── ticket_ingestor/ __main__.py cli.py freshdesk.py pipeline.py cleanup.py prompts/distill.md
 ├── admin_ui/        __main__.py cli.py app.py auth.py users.py guides.py audit.py templates/ static/
+├── scripts/                  # fresh-database setup: role, database, extensions, empty tables
 ├── migrations/               # Alembic
 └── tests/ unit/ integration/ fixtures/ eval/
 ```
+
+Delivery 1: the services run natively (`uv run python -m guide_ingestor scan | serve`) against the machine's
+PostgreSQL. A fresh database is created by `scripts/` (the `kb` role, the `kb` database, the `vector` and
+`pgcrypto` extensions and every table of migration 0001, no data), which also stamps Alembic at `0001` so
+later migrations apply with `uv run alembic upgrade head`. Compose's `postgres` service (port
+127.0.0.1:5433) is only the throwaway database for integration tests. The app services below stay defined
+for a later containerised deployment.
 
 Compose services: `postgres` (`pgvector/pgvector:pg17`, healthcheck, port bound to 127.0.0.1),
 `migrate` (`alembic upgrade head`, runs once), `kb-guide-ingestor` (`python -m guide_ingestor serve`,
@@ -583,7 +607,7 @@ APScheduler (timezone Asia/Colombo).
 CLI (Typer):
 - `guide_ingestor serve | scan | search "<text>" [--company ID] [--module ABS]`
 - `ticket_ingestor serve | sync [--date YYYY-MM-DD] | ticket <id> [--dry-run] | cleanup | backfill` (stub)
-- `admin_ui serve | reset-admin-password`
+- `admin_ui serve | reset-admin-password` (deferred with §4.7)
 - `--dry-run` prints cleaned, masked text and the distilled JSON without writing to the DB.
 
 ## 11. Testing

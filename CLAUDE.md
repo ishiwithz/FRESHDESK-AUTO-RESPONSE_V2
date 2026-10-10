@@ -4,7 +4,7 @@
 Two Python ingestion services (`guide_ingestor`, `ticket_ingestor`) and a shared package (`kb_core`)
 that build a PostgreSQL + pgvector knowledge base from PeoplesHR user-guide PDFs and Freshdesk tickets
 closed the previous day, plus a small web app (`admin_ui`, container `kb-admin`) where the Admin
-uploads, replaces and removes guides. A separate reply service (not in this repo) will call `kb_core.search()`.
+uploads, replaces and removes guides (deferred — a later improvement). A separate reply service (not in this repo) will call `kb_core.search()`.
 
 **The spec is `docs/design.md`. Read it before any task. Do not change decisions in it without asking.**
 
@@ -26,20 +26,23 @@ uploads, replaces and removes guides. A separate reply service (not in this repo
 Python 3.12 · psycopg 3 + pgvector · Alembic · pydantic-settings · httpx + tenacity · openai ·
 pymupdf4llm (behind a `PdfParser` interface; Docling must be swappable) · presidio-analyzer + spaCy
 `en_core_web_lg` · tiktoken · APScheduler · Typer · FastAPI + Jinja2 + uvicorn · argon2-cffi ·
-pytest · ruff · mypy · uv. Docker Compose with `pgvector/pgvector:pg17`.
+pytest · ruff · mypy · uv. PostgreSQL 18 + pgvector on the host (Delivery 1); Docker Compose
+`pgvector/pgvector:pg17` only for the integration-test database.
 
 ## Commands
-- Start: `docker compose up -d --build`
-- Migrate: `docker compose run --rm migrate`
-- Guides now: `docker compose run --rm kb-guide-ingestor scan`
-- Tickets for a day: `docker compose run --rm kb-ticket-ingestor sync --date 2026-10-06`
-- One ticket, no writes: `docker compose run --rm kb-ticket-ingestor ticket 12345 --dry-run`
-- Search: `docker compose run --rm kb-guide-ingestor search "leave balance not showing" --company 42`
-- Admin page: `http://127.0.0.1:8080` (log in as `Admin`; first login forces a password change)
-- Reset Admin password: `docker compose run --rm kb-admin reset-admin-password`
-- Tests: `pytest -q` (unit) · `pytest -q tests/integration` (needs Postgres) · `pytest tests/eval`
-- Lint/type: `ruff check . && ruff format --check . && mypy kb_core guide_ingestor ticket_ingestor admin_ui`
-- Build phases, in order (0, 1, 2, 3, 4, 5, 2b — the admin UI is built last): `docs/build-phases.md`
+Delivery 1 runs natively against the machine's PostgreSQL (see `scripts/README.md`):
+- Fresh database (once): `powershell -ExecutionPolicy Bypass -File scripts/setup_database.ps1`
+- Later migrations: `uv run alembic upgrade head`
+- Guides now: `uv run python -m guide_ingestor scan` · scheduled: `uv run python -m guide_ingestor serve`
+- Search: `uv run python -m guide_ingestor search "leave balance not showing" --company 42` (needs Phase 3 masking)
+- Tickets for a day: `uv run python -m ticket_ingestor sync --date 2026-10-06` (Phase 4)
+- One ticket, no writes: `uv run python -m ticket_ingestor ticket 12345 --dry-run` (Phase 4)
+- Test database: `docker compose up -d postgres` (127.0.0.1:5433, throwaway)
+- Tests: `uv run pytest -q` (unit) · `uv run pytest -q tests/integration` (needs the test database) · `uv run pytest tests/eval`
+- Lint/type: `uv run ruff check . && uv run ruff format --check . && uv run mypy kb_core guide_ingestor ticket_ingestor admin_ui`
+- Use `uv run --offline …` when the network is flaky (the lock is fully synced).
+- Admin page and `reset-admin-password`: deferred with Phase 2b.
+- Build phases: `docs/build-phases.md` — Delivery 1 = Phases 2 and 3; then 4, 5; Phase 2b (admin UI) is a later improvement
 
 ## How to work
 - Use plan mode for each phase: show the plan, wait for approval, then implement.
