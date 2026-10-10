@@ -13,9 +13,12 @@
 
 The converter writes one markdown table per PDF page, so a table can arrive as several blocks that
 touch each other (only blank lines between them), sometimes repeating the header and sometimes
-starting with a data row. Blocks of the same width are therefore read as one table. A merged cell
-is repeated in every column it spans and a bare column is named `ColN`; header names ignore both
-(`Col1 | Page | Col3 | Col4 | Message | Col6` is a `Page | Message` table).
+starting with a data row. Blocks of the same width are therefore read as one table.
+
+A merged cell is repeated in every column it spans and a bare column is named `ColN`.
+`normalise_table_blocks` (R21, decision 49) removes that: in each table block it drops, one at a
+time, every column whose cell in each row is empty or inside an adjacent cell of that row, and the
+header rows repeated on later pages, so no text is lost. All four public functions apply it first.
 
 A guide whose error list arrives as plain paragraphs under a bare `Message` line, with no table
 at all, is an ordinary section: only markdown tables are recognised.
@@ -24,6 +27,7 @@ at all, is an ordinary section: only markdown tables are recognised.
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from itertools import pairwise
 from typing import Literal
 
 from guide_ingestor.sections import Section, count_tokens
@@ -104,11 +108,129 @@ def _is_blank(cell: str) -> bool:
 
 
 def _column_names(row: _Row) -> tuple[str, ...]:
-    """Header names without blanks and without the repeats a merged header cell leaves."""
-    names = [
+    """Header names without the blank and `ColN` ones."""
+    return tuple(
         key for cell, key in zip(row.cells, _header_key(row), strict=True) if not _is_blank(cell)
-    ]
-    return tuple(name for index, name in enumerate(names) if index == 0 or name != names[index - 1])
+    )
+
+
+# --- column collapse (R21) --------------------------------------------------------------------
+
+
+def _plain(cell: str) -> str:
+    """A cell's text for comparing: no `<br>`, highlight tags or bold marks; `ColN` is empty."""
+    text = _HIGHLIGHT_TAG.sub("", _BREAK.sub(" ", cell)).replace("**", "")
+    text = " ".join(text.split())
+    return "" if _PLACEHOLDER.fullmatch(text) else text
+
+
+def _neighbours(index: int, width: int) -> list[int]:
+    return [k for k in (index - 1, index + 1) if 0 <= k < width]
+
+
+def _is_redundant(texts: list[list[str]], column: int) -> bool:
+    """Every row's cell here is empty or inside an adjacent cell of that row (the header may
+    instead hand its text to an empty neighbouring header)."""
+    near = _neighbours(column, len(texts[0]))
+    for index, row in enumerate(texts):
+        if not row[column] or any(row[column] in row[k] for k in near):
+            continue
+        if index == 0 and any(not row[k] for k in near):
+            continue
+        return False
+    return True
+
+
+def _drop_column(grid: list[list[str]], texts: list[list[str]], column: int) -> None:
+    near = _neighbours(column, len(texts[0]))
+    header, plain = grid[0][column], texts[0][column]
+    if plain and not any(plain in texts[0][k] for k in near):
+        target = next(k for k in near if not texts[0][k])
+        grid[0][target], texts[0][target] = header, plain
+    for rows in (grid, texts):
+        for row in rows:
+            del row[column]
+
+
+def _collapse_columns(grid: list[list[str]]) -> tuple[list[list[str]], list[int]]:
+    """Drops redundant columns one at a time (so text is only removed while a neighbour holds
+    it), then repeated header rows, until nothing changes. Also returns the surviving row numbers.
+    """
+    texts = [[_plain(cell) for cell in row] for row in grid]
+    alive = list(range(len(grid)))
+    changed = True
+    while changed:
+        changed = False
+        for column in range(len(texts[0])):
+            if len(texts[0]) > 1 and _is_redundant(texts, column):
+                _drop_column(grid, texts, column)
+                changed = True
+                break
+        for index in reversed(range(1, len(texts))):
+            if any(texts[0]) and texts[index] == texts[0]:
+                del grid[index], texts[index], alive[index]
+                changed = True
+    return grid, alive
+
+
+def _normalise_segment(block: list[str]) -> list[str]:
+    parsed = [_row(line) for line in block]
+    data = [row.cells for row in parsed if not _is_separator(row)]
+    if len(data) == len(parsed) or not data or len({len(cells) for cells in data}) != 1:
+        return block  # no separator line (not a table with a header), or rows of unequal width
+    grid, alive = _collapse_columns([list(cells) for cells in data])
+    if len(alive) == len(data) and len(grid[0]) == len(data[0]):
+        return block
+    separator = "|" + "|".join("---" for _ in grid[0]) + "|"
+    out: list[str] = []
+    row_number = -1
+    for row in parsed:
+        if _is_separator(row):
+            if not out or out[-1] != separator:
+                out.append(separator)
+            continue
+        row_number += 1
+        if row_number in alive:
+            out.append("|" + "|".join(grid[alive.index(row_number)]) + "|")
+    return out
+
+
+def _segments(block: list[str]) -> list[list[str]]:
+    """Splits a block where a new header row (the line above a separator) starts: the converter
+    puts the tables of consecutive pages, each with its own width, right after one another."""
+    starts = {0}
+    for index, line in enumerate(block):
+        if _is_separator(_row(line)):
+            starts.add(max(index - 1, 0))
+    cuts = [*sorted(starts), len(block)]
+    return [block[a:b] for a, b in pairwise(cuts)]
+
+
+def _normalise_block(block: list[str]) -> list[str]:
+    return [line for segment in _segments(block) for line in _normalise_segment(segment)]
+
+
+def normalise_table_blocks(markdown: str) -> str:
+    """Each table block (`|` lines with a separator) loses its redundant columns and repeated
+    header rows; the text of every dropped cell is still in a neighbouring cell. Idempotent."""
+    lines = markdown.split("\n")
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        if not _is_table_line(lines[index]):
+            out.append(lines[index])
+            index += 1
+            continue
+        end = index
+        while end < len(lines) and _is_table_line(lines[end]):
+            end += 1
+        out.extend(_normalise_block(lines[index:end]))
+        index = end
+    return "\n".join(out)
+
+
+def _prepared(section: Section) -> Section:
+    return replace(section, body=normalise_table_blocks(section.body))
 
 
 def _next_table_line(lines: list[str], index: int, width: int) -> int | None:
@@ -180,6 +302,7 @@ def _main_table(section: Section, lines: list[str], tables: list[_Table]) -> _Ta
 
 def section_kind(section: Section, max_tokens: int) -> SectionKind:
     """How the section is chunked: error messages, table rows, or as an ordinary section."""
+    section = _prepared(section)
     lines = section.body.split("\n")
     tables = _find_tables(lines)
     if any(_is_error_table(table) for table in tables):
@@ -235,7 +358,10 @@ class _Screens:
 
     def add_row(self, row: _Row, message_column: int) -> None:
         """Left of the message column the first filled cell names the screen; right of it (a
-        merged cell is repeated there) the first filled cell is the message."""
+        merged cell is repeated there) the first filled cell is the message. A row that is not as
+        wide as the error table (a later page, collapsed on its own) has its message last: -1."""
+        if message_column < 0:
+            message_column = len(row.cells) - 1
         if len(row.cells) <= message_column:  # a short row: its last cell is the message
             self.add(_messages(row.cells[-1]))
             return
@@ -271,12 +397,12 @@ def _collect_screens(section: Section) -> _Screens:
             width = len(table.header.cells)
             message_column = _message_column(table.header)
             rows = rows[1:]  # the header
-        elif not width or len(table.header.cells) != width:
+        elif not width or "message" in _column_names(table.header):
             for row in rows:  # another kind of table: its text is kept as plain messages
                 screens.add_paragraph(" ".join(cell for cell in row.cells if cell))
             continue
         for row in rows:
-            screens.add_row(row, message_column)
+            screens.add_row(row, message_column if len(row.cells) == width else -1)
     screens.add_text(lines[position:])
     return screens
 
@@ -302,6 +428,7 @@ def _screen_chunks(
 
 def error_message_chunks(section: Section, max_tokens: int = MAX_CHUNK_TOKENS) -> list[TableChunk]:
     """One chunk per screen (more only if a screen's messages exceed `max_tokens`)."""
+    section = _prepared(section)
     lines = section.body.split("\n")
     if not any(_is_error_table(table) for table in _find_tables(lines)):
         return []
@@ -349,6 +476,7 @@ def _split_row(row: _Row, fits_rows: Callable[[list[str]], bool]) -> list[str]:
 
 def table_row_chunks(section: Section, max_tokens: int) -> list[TableChunk]:
     """Groups of up to `ROWS_PER_CHUNK` rows, each with the header; `[]` unless `table_rows`."""
+    section = _prepared(section)
     lines = section.body.split("\n")
     table = _main_table(section, lines, _find_tables(lines))
     if table is None or section_kind(section, max_tokens) != "table_rows":
@@ -382,6 +510,7 @@ def text_outside_table(section: Section) -> Section | None:
     For a `table_rows` section: the caller chunks this with `split_section`, so lead-in and
     closing text is not lost.
     """
+    section = _prepared(section)
     lines = section.body.split("\n")
     table = _main_table(section, lines, _find_tables(lines))
     if table is None:

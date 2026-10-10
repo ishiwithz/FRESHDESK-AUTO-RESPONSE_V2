@@ -6,6 +6,7 @@ from guide_ingestor.sections import Section, count_tokens, split_section
 from guide_ingestor.tables import (
     TableChunk,
     error_message_chunks,
+    normalise_table_blocks,
     section_kind,
     table_row_chunks,
     text_outside_table,
@@ -430,6 +431,133 @@ def test_no_table_no_chunks(body: str) -> None:
     assert error_message_chunks(section) == []
     assert table_row_chunks(section, LIMIT) == []
     assert text_outside_table(section) is None
+
+
+# --- column collapse (R21) --------------------------------------------------------------------
+
+PAGE_TABLE = """\
+|Col1|Page|Col3|Col4|Message|Col6|
+|---|---|---|---|---|---|
+|Apply Leave|Apply Leave|Apply Leave||Person is on leave.||
+||||<br>|Another message here.|Another message here.|
+|Define Leave Types|Define Leave Types|Define Leave Types||Code already exists.||
+"""
+
+PARAMETER_TABLE = """\
+|Parameter Name|Col2|Col3|Description|Col5|Col6|Result|Col8|Col9|Col10|If Null Value|Col12|
+|---|---|---|---|---|---|---|---|---|---|---|---|
+|Parameter Name|Parameter Name|Parameter Name|Description|Description|Description|Result|Result|Result|<br>|If Null Value|If Null Value|
+||@LeaveGroupCode@|||Select leave group code||||||||
+|@YearlyBalance@|@YearlyBalance@|@YearlyBalance@|<br>|Checks the balance|<br>|Display||||Treated as zero||
+||@LeaveYear@|||Select leave year||||||||
+"""  # noqa: E501
+
+
+def widths(markdown: str) -> list[int]:
+    return [len(line.strip()[1:-1].split("|")) for line in markdown.strip().split("\n")]
+
+
+def words(markdown: str) -> set[str]:
+    found = re.findall(r"[A-Za-z@_]+", markdown.replace("<br>", " "))
+    return {word for word in found if word != "Col"}
+
+
+def test_page_table_six_columns_become_page_and_message() -> None:
+    result = normalise_table_blocks(PAGE_TABLE)
+    assert result.strip().split("\n") == [
+        "|Page|Message|",
+        "|---|---|",
+        "|Apply Leave|Person is on leave.|",
+        "||Another message here.|",
+        "|Define Leave Types|Code already exists.|",
+    ]
+
+
+def test_parameter_table_twelve_columns_become_four_and_repeated_header_is_removed() -> None:
+    assert set(widths(PARAMETER_TABLE)) == {12}
+    result = normalise_table_blocks(PARAMETER_TABLE)
+    assert result.strip().split("\n") == [
+        "|Parameter Name|Description|Result|If Null Value|",
+        "|---|---|---|---|",
+        "|@LeaveGroupCode@|Select leave group code|||",
+        "|@YearlyBalance@|Checks the balance|Display|Treated as zero|",
+        "|@LeaveYear@|Select leave year|||",
+    ]
+    assert set(widths(result)) == {4}
+
+
+def test_column_with_distinct_values_is_kept() -> None:
+    body = "|Name|Code|Note|\n|---|---|---|\n|Annual|A1|Paid|\n|Sick|S1|Unpaid|\n"
+    assert normalise_table_blocks(body) == body
+
+
+def test_column_is_kept_when_one_row_differs_from_its_neighbour() -> None:
+    body = "|Name|Alias|\n|---|---|\n|Annual|Annual|\n|Sick|Illness|\n"
+    assert normalise_table_blocks(body) == body
+
+
+def test_collapse_keeps_every_word() -> None:
+    for table in (PAGE_TABLE, PARAMETER_TABLE):
+        assert words(table) <= words(normalise_table_blocks(table))
+
+
+def test_normalise_table_blocks_is_idempotent() -> None:
+    for table in (PAGE_TABLE, PARAMETER_TABLE, ERROR_TABLE, MERGED_CELLS):
+        once = normalise_table_blocks(table)
+        assert normalise_table_blocks(once) == once
+
+
+def test_text_around_tables_is_untouched() -> None:
+    body = "Intro line.\n\n" + PAGE_TABLE + "\nClosing line.\n"
+    result = normalise_table_blocks(body)
+    assert result.startswith("Intro line.\n\n|Page|Message|")
+    assert result.endswith("\nClosing line.\n")
+
+
+def test_pages_of_different_widths_in_one_block_collapse_separately() -> None:
+    body = (
+        "|Name|Col2|Value|Col4|\n|---|---|---|---|\n"
+        "|P1|P1|Alpha text.|Alpha text.|\n"
+        "|P2|P2|Beta text.|Beta text.|\n"
+        "|Name|Col2|Col3|Value|Col5|Col6|\n|---|---|---|---|---|---|\n"
+        "|P3|P3|P3|Gamma text.|Gamma text.|Gamma text.|\n"
+    )
+    assert normalise_table_blocks(body) == (
+        "|Name|Value|\n|---|---|\n|P1|Alpha text.|\n|P2|Beta text.|\n"
+        "|Name|Value|\n|---|---|\n|P3|Gamma text.|\n"
+    )
+
+
+def test_ragged_block_is_left_alone() -> None:
+    body = "|A|B|\n|---|---|\n|x|y|z|\n"
+    assert normalise_table_blocks(body) == body
+
+
+def test_table_without_separator_is_left_alone() -> None:
+    body = "|Col1|Page|\n|x|x|\n"
+    assert normalise_table_blocks(body) == body
+
+
+def test_collapse_can_bring_a_table_under_the_limit() -> None:
+    rows = "".join(f"|P{i}|P{i}|P{i}|P{i}|Some value text {i}.|\n" for i in range(30))
+    section = make_table_section("|Name|Col2|Col3|Col4|Value|\n|---|---|---|---|---|\n" + rows)
+    assert count_tokens(section.body) > 400
+    assert section_kind(section, 400) == "section"
+
+
+def test_table_row_chunks_use_the_collapsed_table() -> None:
+    rows = "".join(
+        f"|P{i}|P{i}|P{i}|Describes parameter {i} here.|Describes parameter {i} here.||\n"
+        for i in range(30)
+    )
+    body = "|Name|Col2|Col3|Description|Col5|Col6|\n|---|---|---|---|---|---|\n" + rows
+    section = make_table_section(body)
+    chunks = table_row_chunks(section, 200)
+    assert chunks
+    assert all(c.text.startswith("|Name|Description|\n|---|---|\n") for c in chunks)
+    assert [line for c in chunks for line in c.text.split("\n")[2:]] == [
+        f"|P{i}|Describes parameter {i} here.|" for i in range(30)
+    ]
 
 
 def test_table_row_chunks_of_non_table_section_is_empty() -> None:
