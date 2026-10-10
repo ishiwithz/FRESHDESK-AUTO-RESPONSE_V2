@@ -47,11 +47,12 @@ _REVISION_HEADINGS = frozenset(
         "change history",
     }
 )
-_NUMBERED_LINE = re.compile(rf"^(?P<number>{_NUMBER})\.?\s+(?P<rest>\S.*)$")
+_NUMBERED_LINE = re.compile(rf"^(?P<number>{_NUMBER})(?P<dot>\.?)\s+(?P<rest>\S.*)$")
 _TITLE_WORDS_COMPARED = 4
 
 _DOCUMENT_VERSION = re.compile(r"\bV\s?\d+(?:\.\d+)+\b")
 _PRODUCT_VERSION = re.compile(r"\bVersion\s+\d+(?:\.\d+)*\b")
+_SENTENCE_VERSION = re.compile(r"\bversion of this document is\s+(\d+(?:\.\d+)+)\b", re.IGNORECASE)
 
 # Task 6 replaces this with `kb_core.text.normalise_typography`.
 _TYPOGRAPHY = {
@@ -244,9 +245,10 @@ def _toc_index(toc: tuple[TocEntry, ...]) -> _TocIndex:
 def heading_match(line: str, toc: list[TocEntry]) -> TocEntry | None:
     """The contents entry this markdown line is the heading of, or None (decision 48).
 
-    Numbered entry N: the line starts with N and a space (`1. The ...` counts only if the rest
-    also matches the title, so list steps never qualify) and the first four words of the title
-    follow. Unnumbered entry: the whole line equals the title. `#` and emphasis are ignored.
+    Numbered entry N: the line starts with N and a space and the first four words of the title
+    follow; in the list form `1. ...` the rest must equal the whole title, so list steps such as
+    `1. Overview of the screen` never qualify. Unnumbered entry: the whole line equals the title.
+    `#` and emphasis are ignored.
     """
     text = _norm(line)
     if not text:
@@ -255,9 +257,14 @@ def heading_match(line: str, toc: list[TocEntry]) -> TocEntry | None:
     match = _NUMBERED_LINE.match(text)
     if match and match["number"] in index.by_number:
         entry, words = index.by_number[match["number"]]
-        compared = min(_TITLE_WORDS_COMPARED, len(words))
-        if match["rest"].split()[:compared] == words[:compared]:
-            return entry
+        rest = match["rest"].split()
+        if match["dot"]:  # list form `1. ...`: the whole title, nothing more
+            if rest == words:
+                return entry
+        else:
+            compared = min(_TITLE_WORDS_COMPARED, len(words))
+            if rest[:compared] == words[:compared]:
+                return entry
     return index.by_title.get(text)
 
 
@@ -350,11 +357,16 @@ def body_pages(doc: ParsedDocument, body: BodyRange, doc_code: str | None) -> li
 
 
 def document_versions(doc: ParsedDocument) -> dict[str, str]:
-    """`document_version` (`V 2.5.1`) and `product_version` (`Version 10`) from pages 1 and 2."""
+    """`document_version` (`V 2.5.1`) and `product_version` (`Version 10`) from pages 1 and 2.
+
+    A guide that only says "The version of this document is 1.3.2" gets `V 1.3.2`.
+    """
     text = "\n".join(page.text for page in doc.pages[:2])
     versions: dict[str, str] = {}
     if match := _DOCUMENT_VERSION.search(text):
         versions["document_version"] = match[0]
+    elif match := _SENTENCE_VERSION.search(text):
+        versions["document_version"] = f"V {match[1]}"
     if match := _PRODUCT_VERSION.search(text):
         versions["product_version"] = match[0]
     return versions

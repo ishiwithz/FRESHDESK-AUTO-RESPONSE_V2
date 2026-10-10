@@ -202,6 +202,14 @@ def test_heading_match_compares_only_the_first_four_title_words() -> None:
     assert heading_match("3 A Very Short Title", NUMBERED) is None
 
 
+def test_heading_match_list_form_needs_the_exact_title() -> None:
+    toc = [TocEntry("1", "Overview", 1)]
+    assert heading_match("1. Overview of the screen", toc) is None
+    assert heading_match("**1 Overview**", toc) == toc[0]
+    assert heading_match("1. Overview", toc) == toc[0]
+    assert heading_match("1 Overview of the screen", toc) == toc[0]
+
+
 def test_heading_match_list_step_is_not_a_heading() -> None:
     assert heading_match("1. The **Configure Leave Rules** screen opens", NUMBERED) is None
     assert heading_match("1 The Configure Leave Rules screen opens", NUMBERED) is None
@@ -394,6 +402,19 @@ def test_document_versions() -> None:
         "document_version": "V 2.5.1",
         "product_version": "Version 10",
     }
+
+
+def test_document_version_from_the_sentence() -> None:
+    doc = _doc(
+        _page(1, text="Payroll\nVersion 10\n"),
+        _page(2, text="The version of this document is 1.3.2\nCopyright"),
+    )
+    assert document_versions(doc) == {
+        "document_version": "V 1.3.2",
+        "product_version": "Version 10",
+    }
+    both = _doc(_page(1, text="V 2.5.1"), _page(2, text="The version of this document is 1.3.2"))
+    assert document_versions(both) == {"document_version": "V 2.5.1"}
 
 
 def test_document_versions_missing_keys_are_omitted() -> None:
