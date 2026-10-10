@@ -4,13 +4,17 @@
   PostgreSQL installed on this machine. Run it once, on a fresh server.
 
 .DESCRIPTION
-  Steps: read POSTGRES_PASSWORD from .env, check pgvector is installed, check the database is not
-  already set up, then run 01_create_role_and_database.sql, 02_extensions.sql and 03_schema.sql
-  with psql (-v ON_ERROR_STOP=1, so the first error stops everything).
+  Steps: read POSTGRES_PASSWORD from .env, ask once for the PostgreSQL superuser password, check
+  pgvector is installed, check the database is not already set up, then run
+  01_create_role_and_database.sql, 02_extensions.sql and 03_schema.sql with psql
+  (-v ON_ERROR_STOP=1, so the first error stops everything). 03 runs as a single transaction, so a
+  failure leaves no tables behind and the script can simply be run again.
 
-  psql asks for the PostgreSQL superuser password itself; this script never reads or stores it.
-  The "kb" password is passed to psql only through the PGPASSWORD variable of the 03 call, and the
-  previous value of PGPASSWORD (if any) is restored afterwards.
+  Passwords never appear on a command line. The superuser password is typed at a hidden prompt (or
+  taken from PGPASSWORD if you already set it in this session) and is given to psql through the
+  PGPASSWORD variable of each call only. The kb password reaches script 01 through KB_PASSWORD and
+  script 03 through PGPASSWORD, again for those calls only. Your previous values are restored after
+  every call. Run it in Windows PowerShell or Windows Terminal, not the PowerShell ISE.
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\scripts\setup_database.ps1
@@ -38,25 +42,65 @@ function Step([string]$Message) {
 }
 
 function Read-EnvValue([string]$Path, [string]$Key) {
-    # Plain KEY=VALUE lines; comments and blank lines are ignored; no ${...} interpolation.
+    # Same rules as python-dotenv / Docker Compose for the simple cases: KEY=VALUE lines, blank and
+    # # comment lines ignored, optional "export " prefix, optional single or double quotes, an
+    # unquoted value ends at " #", the LAST occurrence of a key wins. No ${...} interpolation.
+    $result = ''
     foreach ($line in [System.IO.File]::ReadAllLines($Path)) {
-        $trimmed = $line.Trim().TrimStart([char]0xFEFF)
-        if ($trimmed -eq '' -or $trimmed.StartsWith('#')) { continue }
-        $eq = $trimmed.IndexOf('=')
+        $text = $line.Trim().TrimStart([char]0xFEFF).Trim()
+        if ($text -eq '' -or $text.StartsWith('#')) { continue }
+        $text = $text -replace '^export\s+', ''
+        $eq = $text.IndexOf('=')
         if ($eq -lt 1) { continue }
-        if ($trimmed.Substring(0, $eq).Trim() -ne $Key) { continue }
-        $value = $trimmed.Substring($eq + 1).Trim()
-        $quoted = ($value.StartsWith('"') -and $value.EndsWith('"')) -or ($value.StartsWith("'") -and $value.EndsWith("'"))
-        if ($value.Length -ge 2 -and $quoted) {
-            $value = $value.Substring(1, $value.Length - 2)
+        if ($text.Substring(0, $eq).Trim() -cne $Key) { continue }
+        $value = $text.Substring($eq + 1).Trim()
+        $close = -1
+        if ($value.StartsWith('"') -or $value.StartsWith("'")) {
+            $close = $value.IndexOf($value[0], 1)
         }
-        return $value
+        if ($close -gt 0) {
+            $value = $value.Substring(1, $close - 1)
+        }
+        else {
+            $value = ($value -replace '\s+#.*$', '').Trim()
+        }
+        $result = $value
     }
-    return ''
+    return $result
+}
+
+function ConvertTo-PlainText([System.Security.SecureString]$Secure) {
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+    $plain = [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    return $plain
+}
+
+function Restore-EnvVar([string]$Name, $Value) {
+    if ($null -eq $Value) { Remove-Item "Env:$Name" -ErrorAction SilentlyContinue }
+    else { Set-Item "Env:$Name" $Value }
+}
+
+function Invoke-Psql([string[]]$PsqlArgs, [string]$Password, [string]$KbPassword = '') {
+    # Runs psql with the password in PGPASSWORD (and KB_PASSWORD for script 01) for this call only.
+    # The exit code is left in $script:PsqlExit; psql's output is returned.
+    $savedPg = $env:PGPASSWORD
+    $savedKb = $env:KB_PASSWORD
+    try {
+        $env:PGPASSWORD = $Password
+        if ($KbPassword -ne '') { $env:KB_PASSWORD = $KbPassword }
+        & $PsqlPath @PsqlArgs
+        $script:PsqlExit = $LASTEXITCODE
+    }
+    finally {
+        Restore-EnvVar 'PGPASSWORD' $savedPg
+        Restore-EnvVar 'KB_PASSWORD' $savedKb
+    }
 }
 
 $scriptsDir = $PSScriptRoot
 $connection = @('-X', '-h', $DbHost, '-p', "$Port", '-U', $SuperUser)
+$script:PsqlExit = 0
 
 # --- 1. Inputs ---------------------------------------------------------------------------------
 Step "Reading POSTGRES_PASSWORD from $EnvFile"
@@ -65,7 +109,7 @@ if (-not (Test-Path -LiteralPath $EnvFile)) {
 }
 $kbPassword = Read-EnvValue $EnvFile 'POSTGRES_PASSWORD'
 if ([string]::IsNullOrWhiteSpace($kbPassword)) {
-    Stop-Setup "POSTGRES_PASSWORD is empty in '$EnvFile'. Set it (letters and digits only) and run this script again."
+    Stop-Setup "POSTGRES_PASSWORD is missing or empty in $EnvFile. Set it (letters and digits only) and run this script again."
 }
 if ($kbPassword -notmatch '^[A-Za-z0-9]+$') {
     Stop-Setup 'POSTGRES_PASSWORD must contain letters and digits only (it is placed inside DATABASE_URL).'
@@ -79,12 +123,21 @@ foreach ($name in '01_create_role_and_database.sql', '02_extensions.sql', '03_sc
     }
 }
 
-# --- 2. Pre-checks (psql asks for the superuser password) --------------------------------------
-Step "Checking pgvector and the existing databases on ${DbHost}:${Port} (enter the '$SuperUser' password when psql asks)"
+Step "Superuser password for '$SuperUser' on ${DbHost}:${Port}"
+if (Test-Path Env:PGPASSWORD) {
+    Write-Host 'Using the PGPASSWORD already set in this PowerShell session as the superuser password.'
+    $superPassword = $env:PGPASSWORD
+}
+else {
+    $superPassword = ConvertTo-PlainText (Read-Host -AsSecureString "Password for PostgreSQL superuser '$SuperUser'")
+}
+
+# --- 2. Pre-checks -----------------------------------------------------------------------------
+Step 'Checking that pgvector is installed and that the database is not already set up'
 $probeSql = "SELECT (SELECT count(*) FROM pg_available_extensions WHERE name = 'vector') || ',' || (SELECT count(*) FROM pg_database WHERE datname = 'kb')"
-$probe = & $PsqlPath @connection -d postgres -v ON_ERROR_STOP=1 -t -A -c $probeSql
-if ($LASTEXITCODE -ne 0) {
-    Stop-Setup "psql could not connect to ${DbHost}:${Port} as '$SuperUser' (exit code $LASTEXITCODE). Check that the service is running, the port and the password."
+$probe = Invoke-Psql ($connection + @('-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c', $probeSql)) $superPassword
+if ($script:PsqlExit -ne 0) {
+    Stop-Setup "psql could not connect to ${DbHost}:${Port} as '$SuperUser' (exit code $($script:PsqlExit)). Check that the service is running, the port and the password."
 }
 $parts = ("$probe").Trim().Split(',')
 if ($parts.Count -ne 2) { Stop-Setup "Unexpected answer from psql: '$probe'" }
@@ -105,9 +158,9 @@ if ($parts[0] -ne '1') {
 }
 
 if ($parts[1] -ne '0') {
-    $existing = & $PsqlPath @connection -d kb -v ON_ERROR_STOP=1 -t -A -c "SELECT to_regclass('public.kb_documents') IS NOT NULL"
-    if ($LASTEXITCODE -ne 0) {
-        Stop-Setup "psql could not read the existing 'kb' database (exit code $LASTEXITCODE)."
+    $existing = Invoke-Psql ($connection + @('-d', 'kb', '-v', 'ON_ERROR_STOP=1', '-t', '-A', '-c', "SELECT to_regclass('public.kb_documents') IS NOT NULL")) $superPassword
+    if ($script:PsqlExit -ne 0) {
+        Stop-Setup "psql could not read the existing 'kb' database (exit code $($script:PsqlExit))."
     }
     if (("$existing").Trim() -eq 't') {
         Stop-Setup "The database is already set up ('kb' already has the table public.kb_documents). Nothing was changed. Use 'uv run alembic upgrade head' for later schema changes."
@@ -116,26 +169,17 @@ if ($parts[1] -ne '0') {
 
 # --- 3. Run the three scripts ------------------------------------------------------------------
 Step "01: role 'kb' and database 'kb' (superuser)"
-& $PsqlPath @connection -d postgres -v ON_ERROR_STOP=1 -v "kb_password=$kbPassword" -f (Join-Path $scriptsDir '01_create_role_and_database.sql')
-if ($LASTEXITCODE -ne 0) { Stop-Setup "01_create_role_and_database.sql failed (exit code $LASTEXITCODE). Nothing after it was run." }
+Invoke-Psql ($connection + @('-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-f', (Join-Path $scriptsDir '01_create_role_and_database.sql'))) $superPassword $kbPassword
+if ($script:PsqlExit -ne 0) { Stop-Setup "01_create_role_and_database.sql failed (exit code $($script:PsqlExit)). Nothing after it was run." }
 
 Step '02: extensions vector and pgcrypto in database kb (superuser)'
-& $PsqlPath @connection -d kb -v ON_ERROR_STOP=1 -f (Join-Path $scriptsDir '02_extensions.sql')
-if ($LASTEXITCODE -ne 0) { Stop-Setup "02_extensions.sql failed (exit code $LASTEXITCODE). Fix the error and run the script again." }
+Invoke-Psql ($connection + @('-d', 'kb', '-v', 'ON_ERROR_STOP=1', '-f', (Join-Path $scriptsDir '02_extensions.sql'))) $superPassword
+if ($script:PsqlExit -ne 0) { Stop-Setup "02_extensions.sql failed (exit code $($script:PsqlExit)). Fix the error and run the script again." }
 
-Step "03: empty tables and Alembic version 0001 (role 'kb')"
-$hadPassword = Test-Path Env:PGPASSWORD
-$previousPassword = $env:PGPASSWORD
-try {
-    $env:PGPASSWORD = $kbPassword
-    & $PsqlPath -X -h $DbHost -p "$Port" -U kb -d kb -v ON_ERROR_STOP=1 -f (Join-Path $scriptsDir '03_schema.sql')
-    $schemaExit = $LASTEXITCODE
-}
-finally {
-    if ($hadPassword) { $env:PGPASSWORD = $previousPassword } else { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
-}
-if ($schemaExit -ne 0) {
-    Stop-Setup "03_schema.sql failed (exit code $schemaExit). Fix the error, drop the 'kb' database if it is half-built, and run the script again."
+Step "03: empty tables and Alembic version 0001 (role 'kb', one transaction)"
+Invoke-Psql @('-X', '-h', $DbHost, '-p', "$Port", '-U', 'kb', '-d', 'kb', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '-f', (Join-Path $scriptsDir '03_schema.sql')) $kbPassword
+if ($script:PsqlExit -ne 0) {
+    Stop-Setup "03_schema.sql failed (exit code $($script:PsqlExit)). It ran as one transaction, so no table was created. Fix the error and run this script again."
 }
 
 # --- 4. Done -----------------------------------------------------------------------------------

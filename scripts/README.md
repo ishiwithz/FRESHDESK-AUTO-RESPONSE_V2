@@ -34,14 +34,15 @@ not touched here.
 
 | File | Runs as | Database | Does |
 | --- | --- | --- | --- |
-| `01_create_role_and_database.sql` | superuser | `postgres` | Creates role `kb` (LOGIN) with the password from the psql variable `kb_password` - or resets its password if it exists - and creates database `kb` (owner `kb`, UTF8) if missing. |
+| `01_create_role_and_database.sql` | superuser | `postgres` | Creates role `kb` (LOGIN) with the password read from the `KB_PASSWORD` environment variable (`\getenv`, psql 15+) - or resets its password if it exists - and creates database `kb` (owner `kb`, UTF8) if missing. |
 | `02_extensions.sql` | superuser | `kb` | `CREATE EXTENSION IF NOT EXISTS vector;` and `pgcrypto`. |
 | `03_schema.sql` | role `kb` | `kb` | All tables and indexes of migration 0001, empty; then creates `alembic_version` and stamps it `0001`. |
 | `setup_database.ps1` | - | - | Runs the three in order. |
 
 ## Run it
 
-From the repository root, in Windows PowerShell:
+From the repository root, in **Windows PowerShell or Windows Terminal** (not the PowerShell ISE,
+which cannot show the hidden password prompt reliably):
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\setup_database.ps1
@@ -52,16 +53,34 @@ Parameters (all optional): `-PsqlPath`, `-DbHost localhost`, `-Port 5432`, `-Sup
 
 The script:
 
-1. reads `POSTGRES_PASSWORD` from `.env` and stops if it is empty;
-2. asks psql (you type the `postgres` password) whether pgvector is available and stops with the
-   install steps above if it is not; stops with "already set up" if `public.kb_documents` already
-   exists in `kb`, so a second run never touches your data;
-3. runs `01`, `02`, `03` with `-v ON_ERROR_STOP=1`; the first error stops the run. Each superuser
-   call prompts for the password; to type it once, set `$env:PGPASSWORD` in your own PowerShell
-   session first (the script restores your value afterwards and uses the `kb` password only for `03`);
-4. prints the next steps.
+1. reads `POSTGRES_PASSWORD` from `.env` (same rules as python-dotenv: `export ` prefix, quotes,
+   ` # comment` after an unquoted value, last duplicate wins) and stops if it is missing or empty;
+2. asks **once** for the `postgres` superuser password at a hidden prompt (if you already set
+   `$env:PGPASSWORD` in your session, it uses that and does not ask). The password is handed to
+   psql through `PGPASSWORD` for each call only, never echoed, and your previous value is restored;
+3. checks that pgvector is available and stops with the install steps above if it is not; stops
+   with "already set up" if `public.kb_documents` already exists in `kb`, so a second run never
+   touches your data;
+4. runs `01`, `02`, `03` with `-v ON_ERROR_STOP=1`; the first error stops the run. The `kb`
+   password goes to `01` through the `KB_PASSWORD` environment variable and to `03` through
+   `PGPASSWORD`, so no password is ever on a command line. `03` runs with `--single-transaction`:
+   if it fails, no table is created and you can simply run the script again;
+5. prints the next steps.
 
-If `03` fails half-way, drop the database (`DROP DATABASE kb;` as superuser) and run the script again.
+Note: the `CREATE ROLE` / `ALTER ROLE` statement in `01` contains the password, so it can appear in
+the PostgreSQL server log if `log_statement` is `ddl` or `all`. The default is `none`; check
+`SHOW log_statement;` if the log is shared.
+
+## Change the `kb` password later
+
+As the superuser (for example in `psql -U postgres`):
+
+```sql
+ALTER ROLE kb PASSWORD 'NewPassword123';
+```
+
+Then set the same value as `POSTGRES_PASSWORD` in `.env` (letters and digits only). The same
+statement text can reach the server log under the `log_statement` setting above.
 
 ## Verify
 
