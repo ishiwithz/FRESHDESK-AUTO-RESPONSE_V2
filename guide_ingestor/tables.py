@@ -351,24 +351,49 @@ class _Screens:
     def __init__(self, first_screen: str) -> None:
         self.current = first_screen
         self.by_screen: dict[str, list[str]] = {}
+        self._run = 0  # messages the current screen got since it became current
 
     def add(self, messages: list[str]) -> None:
         if messages:
             self.by_screen.setdefault(self.current, []).extend(messages)
+            self._run += len(messages)
+
+    def _switch(self, screen: str) -> None:
+        if screen != self.current:
+            self.current = screen
+            self._run = 0
+
+    def _continue_name(self, rest: str) -> None:
+        """The current screen's name goes on with `rest`; its messages since it became current
+        move with it (a wrapped screen cell that the converter split over two rows)."""
+        messages = self.by_screen.get(self.current, [])
+        moved = messages[len(messages) - self._run :]
+        del messages[len(messages) - self._run :]
+        if not messages:
+            self.by_screen.pop(self.current, None)
+        self.current = f"{self.current} {rest}"
+        self._run = 0
+        self.add(moved)
 
     def add_row(self, row: _Row, message_column: int) -> None:
         """Left of the message column the first filled cell names the screen; right of it (a
         merged cell is repeated there) the first filled cell is the message. A row that is not as
-        wide as the error table (a later page, collapsed on its own) has its message last: -1."""
+        wide as the error table (a later page, collapsed on its own) has its message last: -1.
+        A row whose message repeats its screen cell holds the second line of the screen cell above.
+        """
         if message_column < 0:
             message_column = len(row.cells) - 1
         if len(row.cells) <= message_column:  # a short row: its last cell is the message
             self.add(_messages(row.cells[-1]))
             return
         page = next((c for c in row.cells[:message_column] if not _is_blank(c)), "")
-        if screen := _clean(_BREAK.sub(" ", page)):
-            self.current = screen
         message = next((c for c in row.cells[message_column:] if not _is_blank(c)), "")
+        screen = _clean(_BREAK.sub(" ", page))
+        if screen and _clean(_BREAK.sub(" ", message)) == screen:
+            self._continue_name(screen)
+            return
+        if screen:
+            self._switch(screen)
         self.add(_messages(message))
 
     def add_paragraph(self, text: str) -> None:

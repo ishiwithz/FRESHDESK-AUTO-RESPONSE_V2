@@ -302,6 +302,46 @@ def test_wrapped_screen_name_and_ragged_rows() -> None:
     assert chunks[0].screen == "Apply Bulk Leave"
 
 
+SPLIT_SCREEN_CELL = """\
+|Col1|Page|Col3|Col4|Message|Col6|
+|---|---|---|---|---|---|
+|Approve Leave|Approve Leave|Approve Leave||Leave approved.||
+|<br>|Apply Leave / Apply Bulk||Not configured.|Not configured.|Not configured.|
+|<br>|Short Leave|Short Leave|Short Leave|Short Leave|Short Leave|
+||||<br>|Contact the|Contact the|
+||||<br>|administrator.|administrator.|
+|Reject Leave|Reject Leave|Reject Leave||Leave rejected.||
+"""
+
+
+def test_screen_cell_split_over_two_rows_is_one_screen() -> None:
+    # A two-line screen cell whose message sits between its lines: the converter makes two rows
+    # and repeats the second line in every cell of the second row.
+    chunks = error_message_chunks(make_section(SPLIT_SCREEN_CELL))
+    assert [c.screen for c in chunks] == [
+        "Approve Leave",
+        "Apply Leave / Apply Bulk Short Leave",
+        "Reject Leave",
+    ]
+    assert chunks[1].text.split("\n")[1:] == [
+        "Not configured.",
+        "Contact the administrator.",
+    ]
+
+
+def test_split_screen_cell_takes_only_the_messages_of_its_own_rows() -> None:
+    body = (
+        "|Page|Message|\n|---|---|\n|Home|One here.|\n|Reports|Two here.|\n"
+        "|Home|Three here.|\n|Settings|Settings|\n||Four here.|\n"
+    )
+    chunks = error_message_chunks(make_section(body))
+    assert [(c.screen, c.text.split("\n")[1:]) for c in chunks] == [
+        ("Home", ["One here."]),
+        ("Reports", ["Two here."]),
+        ("Home Settings", ["Three here.", "Four here."]),
+    ]
+
+
 # --- large tables -----------------------------------------------------------------------------
 
 HEADER = "|**Parameter Name**|**Description**|**Result**|**If Null Value**|"
