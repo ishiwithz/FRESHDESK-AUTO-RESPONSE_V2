@@ -21,19 +21,19 @@ HEADING_ONLY_TOKENS = 25  # decision 41: a smaller own body means a heading-only
 _ROOT = "PeoplesHR"
 
 _LEADING_HASHES = re.compile(r"^#+\s*")
-_SECTION_LINE = re.compile(
-    r"^(?P<number>\d+(?:\.\d+)+)\s+(?P<title>\S.*)$"
-)  # 2+ parts, no dot after
+_SECTION_LINE = re.compile(r"^(?P<number>\d+(?:\.\d+)*)\s+(?P<title>\S.*)$")  # no dot after
+_BOLD_RUNS = re.compile(r"(?:\*\*[^*]+\*\*\s*)+")  # a line made only of bold runs
+_MAX_TITLE_WORDS = 12
 _MARKER = re.compile(r"\[\[IMG:\d+:\d+\]\]")
 _HASHES = re.compile(r"^(#{1,6})\s+(?P<title>\S.*)$")
-_STEP = re.compile(r"^(?:\d+|(?i:[ivxlc]+))\.\s")
+_STEP = re.compile(r"^(?:\d+|[IVXLC]{1,4}|[ivxlc]{1,4})\.\s")
 _BOLD_HEADING = re.compile(r"^\*\*[^*]+\*\*\s*$")
 _PARAGRAPH_BREAK = re.compile(r"\n[ \t]*\n")
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _TABLE_SEPARATOR = re.compile(r"^[\s|:-]+$")
 _NOTE_PREFIX = re.compile(r"^[*_\s]*note[*_\s]*:[*_\s]*", re.IGNORECASE)
 _LINE_BREAK = re.compile(r"\s*<br\s*/?>\s*", re.IGNORECASE)
-_DOCUMENT_LINK = re.compile(r"(?i:refer to (?:the )?document)\s+((?:HBS-HRM|HRM-HBS)-[A-Z]+)")
+_DOCUMENT_LINK = re.compile(r"(?i:refer\s+to\s+(?:the\s+)?document)\s+((?:HBS-HRM|HRM-HBS)-[A-Z]+)")
 
 
 @cache
@@ -105,18 +105,26 @@ def _clean_line(line: str) -> str:
 
 
 def _beyond_toc(line: str, titles: dict[str, str], confirmed: set[str]) -> _Heading | None:
-    """Rules (b) and (c) of decision 51 for a `#` or bold line like `2.1.1 Navigation`."""
-    if not line.lstrip().startswith(("#", "**")):
+    """Rules (b) and (c) of decision 51 for a line like `## 2.1.1 Navigation`.
+
+    The line is a `#` heading or made only of bold runs, and its title is short and not a
+    sentence. A single-part number qualifies only as a `#` heading with a contents title (b).
+    """
+    stripped = line.strip()
+    hashed = stripped.startswith("#")
+    if not hashed and not _BOLD_RUNS.fullmatch(stripped):
         return None
     match = _SECTION_LINE.match(_clean_line(line))
     if match is None:
         return None
     number, title = match["number"], match["title"]
-    level = number.count(".") + 1
-    if (toc_title := titles.get(_normalise(title))) is not None:
-        return _Heading(number, toc_title, level, "b")
-    if number.rpartition(".")[0] in confirmed:
-        return _Heading(number, title, level, "c")
+    if title.endswith((".", "!", "?")) or len(title.split()) > _MAX_TITLE_WORDS:
+        return None
+    parts = number.count(".") + 1
+    if (toc_title := titles.get(_normalise(title))) is not None and (parts > 1 or hashed):
+        return _Heading(number, toc_title, parts, "b")
+    if parts > 1 and number.rpartition(".")[0] in confirmed:
+        return _Heading(number, title, parts, "c")
     return None
 
 
@@ -288,11 +296,23 @@ _LEVELS: tuple[tuple[Callable[[str], list[str]], str], ...] = (
 
 
 def _halves(text: str, fits: Callable[[str], bool]) -> list[str]:
-    """Last resort for a single word that alone is over the limit."""
+    """Last resort for a single word that alone is over the limit; never cuts an image marker."""
     if fits(text) or len(text) < 2:
         return [text]
+    cut = _cut_outside_markers(text)
+    if cut is None:
+        return [text]
+    return _halves(text[:cut], fits) + _halves(text[cut:], fits)
+
+
+def _cut_outside_markers(text: str) -> int | None:
+    """The index nearest the middle that is not inside an `[[IMG:..]]` marker, if any."""
     middle = len(text) // 2
-    return _halves(text[:middle], fits) + _halves(text[middle:], fits)
+    for marker in _MARKER.finditer(text):
+        if marker.start() < middle < marker.end():
+            options = [i for i in (marker.start(), marker.end()) if 0 < i < len(text)]
+            return min(options, key=lambda i: abs(i - middle), default=None)
+    return middle
 
 
 def _pack(
@@ -368,9 +388,12 @@ def _note_paragraph(rows: list[str]) -> str | None:
         if cell is None:
             return None
         cells.append(cell)
-    if cells and cells[0].strip("*_ ").casefold() == "note":
+    if cells and cells[0].strip("*_: ").casefold() == "note":
         cells = cells[1:]
-    text = _NOTE_PREFIX.sub("", " ".join(cell for cell in cells if cell)).strip()
+    content = [cell for cell in cells if cell]
+    if len(content) != 1:  # a box has one cell; a one-column table with several rows is data
+        return None
+    text = _NOTE_PREFIX.sub("", content[0]).strip()
     return f"Note: {text}" if text else None
 
 

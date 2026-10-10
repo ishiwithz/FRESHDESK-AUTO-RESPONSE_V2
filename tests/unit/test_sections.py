@@ -7,6 +7,7 @@ from guide_ingestor.outline import TocEntry
 from guide_ingestor.sections import (
     Piece,
     Section,
+    _step_blocks,
     build_sections,
     count_tokens,
     find_document_links,
@@ -404,3 +405,121 @@ def test_document_links() -> None:
         ("HRM-HBS-PAY", "Later, refer to Document HRM-HBS-PAY again."),
     ]
     assert find_document_links("Nothing to see.") == []
+
+
+def test_document_link_wrapped_or_double_spaced() -> None:
+    wrapped = "Please refer to the\nDocument HBS-HRM-SOL (Eligibility Configurator) for details."
+    spaced = "Please refer  to the  Document   HRM-HBS-PAY now."
+    assert find_document_links(wrapped) == [("HBS-HRM-SOL", " ".join(wrapped.split()))]
+    assert find_document_links(spaced) == [("HRM-HBS-PAY", " ".join(spaced.split()))]
+
+
+# --- fix round 1 ------------------------------------------------------------------------------
+
+
+def test_bold_number_followed_by_prose_is_text() -> None:
+    toc = [TocEntry("1", "Overview", 1)]
+    prose_line = "**1.5** days are credited per month, after which the balance resets to zero."
+    markdown = "\n\n".join(["## **1 Overview**", _prose("a"), prose_line, _prose("b")])
+    sections = _build(markdown, toc)
+    assert [s.number for s in sections] == ["1"]
+    assert prose_line in sections[0].body
+
+
+def test_bold_number_with_bold_title_is_heading() -> None:
+    toc = [TocEntry("2", "Setup", 1), TocEntry("2.1", "Leave Types", 2)]
+    markdown = "\n\n".join(
+        [
+            "## **2 Setup**",
+            _prose("a"),
+            "### **2.1 Leave Types**",
+            _prose("b"),
+            "**2.1.1** **Eligibility**",
+            _prose("c"),
+        ]
+    )
+    sections = _build(markdown, toc)
+    assert [(s.number, s.title, s.level) for s in sections] == [
+        ("2", "Setup", 1),
+        ("2.1", "Leave Types", 2),
+        ("2.1.1", "Eligibility", 3),
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "**1.1** Eligibility rules",  # title not bold
+        "**1.1** **Eligibility rules apply.**",  # ends like a sentence
+        "**1.1** **" + " ".join(["word"] * 13) + "**",  # more than 12 words
+        "### 1.1 Is this a question?",
+    ],
+)
+def test_beyond_toc_title_must_look_like_a_title(line: str) -> None:
+    toc = [TocEntry("1", "Overview", 1)]
+    markdown = "\n\n".join(["## **1 Overview**", _prose("a"), line, _prose("b")])
+    assert [s.number for s in _build(markdown, toc)] == ["1"]
+
+
+def test_single_part_hash_heading_matched_by_title() -> None:
+    toc = [TocEntry("2", "Setup", 1), TocEntry("4", "Reports", 1)]
+    markdown = "\n\n".join(["## **2 Setup**", _prose("a"), "## **3 Reports**", _prose("b")])
+    sections = _build(markdown, toc)
+    assert [(s.number, s.title, s.level) for s in sections] == [
+        ("2", "Setup", 1),
+        ("3", "Reports", 1),
+    ]
+    # Without a `#`, a single-part number is text.
+    bold = "\n\n".join(["## **2 Setup**", _prose("a"), "**3** **Reports**", _prose("b")])
+    assert [s.number for s in _build(bold, toc)] == ["2"]
+
+
+def test_roman_numeral_step_pattern() -> None:
+    body = "\n".join(
+        [
+            "Intro line.",
+            "III. Tick the box.",
+            "Civil. status here",
+            "iv. Click Save.",
+            "Mixed. case here",
+        ]
+    )
+    assert _step_blocks(body) == [
+        "Intro line.",
+        "III. Tick the box.\nCivil. status here",
+        "iv. Click Save.\nMixed. case here",
+    ]
+
+
+def test_unbroken_word_is_never_cut_inside_a_marker() -> None:
+    word = "x" * 3000 + "[[IMG:10:7]]" + "y" * 3000
+    for budget in (150, 400):
+        pieces = split_section(_section(word), budget)
+        assert len(pieces) > 1
+        for piece in pieces:
+            assert count_tokens(_embed(piece)) <= budget
+            assert piece.text.count("[[") == piece.text.count("]]")
+        assert "".join(p.text for p in pieces) == word
+
+
+def test_marker_at_the_exact_middle_is_kept_whole() -> None:
+    word = "x" * 2000 + "[[IMG:10:7]]" + "y" * 2000  # the middle is inside the marker
+    pieces = split_section(_section(word), 300)
+    assert sum("[[IMG:10:7]]" in piece.text for piece in pieces) == 1
+
+
+def test_large_heading_path_still_yields_pieces_within_the_limit() -> None:
+    long_title = " ".join(f"word{i}" for i in range(260))  # roughly 600 tokens with the path
+    path = PREFIX + f"3 {long_title}"
+    assert 500 < count_tokens(path + "\n") < 700
+    steps = [f"{n}. {_prose(f'step{n}', 2)}" for n in range(1, 25)]
+    pieces = split_section(_section("\n\n".join(steps), path), 800)
+    assert len(pieces) > 2
+    for piece in pieces:
+        assert count_tokens(_embed(piece)) <= 800
+
+
+def test_one_column_table_with_several_rows_is_data() -> None:
+    table = "|Col|\n|---|\n|a|\n|b|\n|c|"
+    assert inline_note_tables(table) == table
+    assert inline_note_tables("|Note|\n|---|\n|a|\n|b|") == "|Note|\n|---|\n|a|\n|b|"
