@@ -10,6 +10,8 @@ from kb_core.db import connect
 from kb_core.store import (
     NewChunk,
     NewDocument,
+    active_embedding_models,
+    active_source_ids,
     get_active,
     inactivate,
     publish_version,
@@ -220,3 +222,15 @@ def test_autocommit_connection_publish_is_durable(migrated_dsn: str) -> None:
         assert active is not None and active.id == new_id
     finally:
         other.close()
+
+
+def test_active_embedding_models_and_source_ids(db: Conn) -> None:
+    sid = _sid()
+    assert active_embedding_models(db, "guide", sid) == set()
+    publish_version(db, _doc(sid), _chunks(), MODEL)
+    assert active_embedding_models(db, "guide", sid) == {MODEL}
+    assert sid in active_source_ids(db, "guide")
+    assert sid not in active_source_ids(db, "ticket")
+    inactivate(db, "guide", sid, "file_removed")
+    assert active_embedding_models(db, "guide", sid) == set()
+    assert sid not in active_source_ids(db, "guide")

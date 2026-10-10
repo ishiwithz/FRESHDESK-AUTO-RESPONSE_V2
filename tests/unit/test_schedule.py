@@ -48,7 +48,7 @@ def test_ticket_jobs() -> None:
 
 @pytest.mark.usefixtures("clean_env")
 def test_stub_jobs_log_and_return(caplog: pytest.LogCaptureFixture) -> None:
-    jobs = build_guide(make_settings()).get_jobs() + build_ticket(make_settings()).get_jobs()
+    jobs = build_ticket(make_settings()).get_jobs()
     for job in jobs:
         caplog.clear()
         with caplog.at_level(logging.WARNING):

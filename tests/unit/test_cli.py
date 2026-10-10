@@ -29,7 +29,6 @@ def test_help_lists_commands(app: typer.Typer, commands: list[str]) -> None:
 @pytest.mark.parametrize(
     ("app", "args", "phase"),
     [
-        (guide, ["scan"], "Phase 2"),
         (
             guide,
             ["search", "leave balance not showing", "--company", "42", "--module", "ABS"],

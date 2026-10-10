@@ -3,22 +3,46 @@
 from __future__ import annotations
 
 import logging
+from contextlib import closing
 from zoneinfo import ZoneInfo
 
 import typer
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
+from guide_ingestor.naming import DuplicateGuideError
+from guide_ingestor.pdf_parse import PyMuPdf4LlmParser
+from guide_ingestor.scan import (
+    GuidesFolderMissingError,
+    ScanSummary,
+    require_guides_dir,
+    run_scan,
+)
+from kb_core.ai import get_ai_client
 from kb_core.config import Settings, get_settings
+from kb_core.db import connect
 from kb_core.logs import configure_logging
 from kb_core.service import not_implemented, run_forever
 
 app = typer.Typer(help="Guide ingestor.", no_args_is_help=True)
 log = logging.getLogger(__name__)
 
+MISFIRE_GRACE_SECONDS = 3600  # a scan missed by up to an hour (host asleep, restart) still runs
 
-def scheduled_scan() -> None:
-    log.warning("guide scan not implemented yet")
+
+def _scan_now(settings: Settings) -> ScanSummary:
+    ai = get_ai_client(settings)
+    with closing(connect(settings.database_url, autocommit=True)) as conn:
+        return run_scan(conn, settings, ai, PyMuPdf4LlmParser())
+
+
+def scheduled_scan(settings: Settings) -> None:
+    """The `guide_scan` job. It connects for this run only and logs any error instead of raising
+    it, so a database or AI outage costs one run and the scheduler tries again next time (R6)."""
+    try:
+        _scan_now(settings)
+    except Exception:
+        log.exception("guide scan failed", extra={"job": "guide_scan"})
 
 
 def build_scheduler(settings: Settings) -> BlockingScheduler:
@@ -31,7 +55,10 @@ def build_scheduler(settings: Settings) -> BlockingScheduler:
             minute=settings.guide_scan_time.minute,
             timezone=tz,
         ),
+        args=[settings],
         id="guide_scan",
+        misfire_grace_time=MISFIRE_GRACE_SECONDS,
+        coalesce=True,
     )
     return scheduler
 
@@ -41,13 +68,32 @@ def serve() -> None:
     """Run the nightly guide scan scheduler."""
     s = get_settings()
     configure_logging(s.log_level)
+    get_ai_client(s).verify_models(probe_vision=True)  # decision 28; no database at start-up
     run_forever(build_scheduler(s), "guide_ingestor")
 
 
 @app.command()
 def scan() -> None:
     """Scan the guides folder now."""
-    not_implemented("scan", "Phase 2")
+    s = get_settings()
+    configure_logging(s.log_level)
+    try:
+        require_guides_dir(s.guides_dir)
+    except GuidesFolderMissingError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from None
+    try:
+        summary = _scan_now(s)
+    except DuplicateGuideError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from None
+    typer.echo(
+        f"indexed={summary.indexed} unchanged={summary.unchanged} "
+        f"inactivated={summary.inactivated} skipped={summary.skipped} "
+        f"failed={summary.failed} run_id={summary.run_id}"
+    )
+    if summary.failed:
+        raise typer.Exit(1)
 
 
 @app.command()

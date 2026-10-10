@@ -5,6 +5,7 @@ and immediately durable; to group several calls into one unit of work, wrap them
 `with conn.transaction():`. On a non-autocommit connection the caller must commit.
 """
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
@@ -81,6 +82,11 @@ def start_run(
     return int(row["id"])
 
 
+def _json_text(value: Any) -> str:
+    """JSON for a `jsonb` column; values JSON cannot hold (dates, decimals) become strings."""
+    return json.dumps(value, default=str)
+
+
 def finish_run(
     conn: Conn,
     run_id: int,
@@ -88,11 +94,14 @@ def finish_run(
     stats: Mapping[str, Any],
     error: str | None = None,
 ) -> None:
-    conn.execute(
+    """Close the run; raises LookupError when no run has this id."""
+    cursor = conn.execute(
         "UPDATE ingestion_runs SET status = %s, stats = %s, error = %s, finished_at = now() "
         "WHERE id = %s",
-        (status, Jsonb(dict(stats)), error, run_id),
+        (status, Jsonb(dict(stats), dumps=_json_text), error, run_id),
     )
+    if cursor.rowcount != 1:
+        raise LookupError(f"no ingestion run with id {run_id}")
 
 
 def record_item(
@@ -130,6 +139,25 @@ def get_active(conn: Conn, source_type: str, source_id: str) -> ActiveDocument |
     if row is None:
         return None
     return ActiveDocument(row["id"], row["version"], row["content_hash"])
+
+
+def active_embedding_models(conn: Conn, source_type: str, source_id: str) -> set[str]:
+    """The embedding models of the active version's chunks (empty without an active version)."""
+    rows = conn.execute(
+        "SELECT DISTINCT c.embedding_model FROM kb_chunks c "
+        "JOIN kb_documents d ON d.id = c.document_id "
+        "WHERE d.source_type = %s AND d.source_id = %s AND d.status = 'active'",
+        (source_type, source_id),
+    ).fetchall()
+    return {row["embedding_model"] for row in rows}
+
+
+def active_source_ids(conn: Conn, source_type: str) -> set[str]:
+    rows = conn.execute(
+        "SELECT source_id FROM kb_documents WHERE source_type = %s AND status = 'active'",
+        (source_type,),
+    ).fetchall()
+    return {row["source_id"] for row in rows}
 
 
 def _lock_source(conn: Conn, source_type: str, source_id: str) -> None:

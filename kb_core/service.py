@@ -18,6 +18,9 @@ log = logging.getLogger(__name__)
 
 def make_shutdown_handler(scheduler: BaseScheduler) -> Callable[[int, FrameType | None], None]:
     def handler(signum: int, frame: FrameType | None) -> None:
+        if not scheduler.running:  # a second signal while stopping: nothing more to do
+            log.info("shutdown already requested", extra={"signal": signum})
+            return
         log.info("shutdown requested", extra={"signal": signum})
         scheduler.shutdown(wait=False)
 
@@ -35,6 +38,7 @@ def run_forever(scheduler: BlockingScheduler, service: str) -> None:
         jobs.append({"id": job.id, "next_run": nxt.isoformat() if nxt else None})
     log.info("scheduler started", extra={"service": service, "jobs": jobs})
     scheduler.start()
+    log.info("scheduler stopped", extra={"service": service})
 
 
 def not_implemented(command: str, phase: str) -> NoReturn:
