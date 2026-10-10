@@ -392,22 +392,25 @@ def test_cross_reference_links(builds: Builds) -> None:
 # --- every guide (slow) -----------------------------------------------------------------------
 
 
-def _author_cells(doc: Any) -> list[str]:
-    """Author-column cells of the final Change Control table (PyMuPDF tables, from its page on).
-
-    The column runs from the cell whose text starts with `Author` to the table's right edge; rows
-    of the following pages (no header repeated) are read in the same column.
-    """
+def _revision_start(doc: Any) -> int | None:
+    """Index of the last page with a `Change Control` line: where the revision history starts."""
     starts = [
         page.number
         for page in doc
         if any(_CHANGE_CONTROL.match(line) for line in page.get_text("text").splitlines())
     ]
-    if not starts:
-        return []
+    return starts[-1] if starts else None
+
+
+def _author_cells(doc: Any, start: int) -> list[str]:
+    """Author-column cells of the Change Control table (PyMuPDF tables, from page `start` on).
+
+    The column runs from the cell whose text starts with `Author` to the table's right edge; rows
+    of the following pages (no header repeated) are read in the same column.
+    """
     cells: list[str] = []
     column: tuple[float, float] | None = None
-    for page in doc.pages(starts[-1]):
+    for page in doc.pages(start):
         words = page.get_text("words")
         for table in page.find_tables().tables:
             for row in table.rows:
@@ -435,25 +438,42 @@ def _code_line(line: str) -> str | None:
     return " ".join(_CODE_LINE_TAIL.sub("", text).split())
 
 
+def _running_code_lines(doc: Any) -> set[str]:
+    """Every distinct guide-code line in the running header or footer (top or bottom eighth) of
+    pages 2..n; a guide can print more than one (ELC's footer shows the EIM code on most pages)."""
+    found: set[str] = set()
+    for page in doc.pages(1):
+        top, bottom = page.rect.height / 8, page.rect.height * 7 / 8
+        for block in page.get_text("dict")["blocks"]:
+            for line in block.get("lines", []):
+                _, y0, _, y1 = line["bbox"]
+                text = "".join(span["text"] for span in line["spans"])
+                if (y1 <= top or y0 >= bottom) and (code := _code_line(text)):
+                    found.add(code)
+    return found
+
+
 @dataclass(frozen=True)
 class _PdfFacts:
     author_names: frozenset[str]  # whole cells and, for `A & B`, each name alone
-    doc_code: str | None  # the most common guide-code line of the running header and footer
+    revision_text: str  # plain text of the pages the names are read from, `_normal` form
+    code_lines: frozenset[str]  # guide-code lines of the running headers and footers
     pages: int
 
 
 def _pdf_facts(path: Path) -> _PdfFacts:
     with _opened(path) as doc:
-        cells = {" ".join(cell.split()) for cell in _author_cells(doc) if cell.strip()}
-        codes = Counter(
-            code
-            for page in doc
-            for line in page.get_text("text").splitlines()
-            if (code := _code_line(line))
-        )
+        start = _revision_start(doc)
+        cells = set() if start is None else {" ".join(c.split()) for c in _author_cells(doc, start)}
+        cells.discard("")
         names = cells | {part for cell in cells for part in _NAME_SEPARATORS.split(cell) if part}
-        code = codes.most_common(1)[0][0] if codes else None
-        return _PdfFacts(frozenset(names), code, doc.page_count)
+        pages = [] if start is None else [page.get_text("text") for page in doc.pages(start)]
+        return _PdfFacts(
+            frozenset(names),
+            _normal(" ".join(pages)),
+            frozenset(_running_code_lines(doc)),
+            doc.page_count,
+        )
 
 
 @pytest.mark.slow
@@ -467,14 +487,24 @@ def test_all_guides_parse(builds: Builds, name: str) -> None:
 @pytest.mark.slow
 @pytest.mark.parametrize("name", sorted(GUIDE_FILES))
 def test_no_header_footer_or_revision_text(builds: Builds, name: str) -> None:
-    """R8: no running header/footer, revision heading or Change Control Author name in a chunk."""
-    pdf = _pdf_facts(GUIDE_FILES[name].path)
-    texts = [f"{_normal(c.content)}\n{_normal(c.embed_text)}" for c in builds(name).version.chunks]
-    footer = re.compile(rf"\bpage \d+ of {pdf.pages}\b")
+    """R8: no running header/footer, revision heading or Change Control Author name in a chunk.
 
+    What is checked is read from the PDF and must be there: Author names (each one also in the
+    plain text of its pages, so the reader took real cells) and the running code lines.
+    """
+    pdf = _pdf_facts(GUIDE_FILES[name].path)
+    assert pdf.author_names, "no Author names read from the Change Control table"
+    not_in_text = sum(_normal(n) not in pdf.revision_text for n in pdf.author_names)
+    assert not_in_text == 0, "an Author name was not found in the page text"
+    unlike = sum(any(ch.isdigit() for ch in n) or len(n.split()) > 6 for n in pdf.author_names)
+    assert unlike == 0, "an Author cell holds digits or more than six words (not a name)"
+    assert pdf.code_lines, "no guide-code line read from the running headers and footers"
+
+    texts = [f"{_normal(c.content)}\n{_normal(c.embed_text)}" for c in builds(name).version.chunks]
     names_found = sum(any(_normal(n) in text for text in texts) for n in pdf.author_names)
     assert names_found == 0, "a chunk holds a name from the Change Control Author column"
     assert sum("change control" in text for text in texts) == 0
+    footer = re.compile(rf"\bpage \d+ of {pdf.pages}\b")
     assert sum(bool(footer.search(text)) for text in texts) == 0
-    if pdf.doc_code is not None:
-        assert sum(_normal(pdf.doc_code) in text for text in texts) == 0
+    codes_found = sum(any(_normal(code) in text for text in texts) for code in pdf.code_lines)
+    assert codes_found == 0, "a chunk holds a running header/footer code line"

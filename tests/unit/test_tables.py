@@ -305,12 +305,12 @@ def test_wrapped_screen_name_and_ragged_rows() -> None:
 SPLIT_SCREEN_CELL = """\
 |Col1|Page|Col3|Col4|Message|Col6|
 |---|---|---|---|---|---|
-|Approve Leave|Approve Leave|Approve Leave||Leave approved.||
-|<br>|Apply Leave / Apply Bulk||Not configured.|Not configured.|Not configured.|
-|<br>|Short Leave|Short Leave|Short Leave|Short Leave|Short Leave|
+|First Screen|First Screen|First Screen||Record saved.||
+|<br>|Screen A / Screen B||Not configured.|Not configured.|Not configured.|
+|<br>|Short Form|Short Form|Short Form|Short Form|Short Form|
 ||||<br>|Contact the|Contact the|
 ||||<br>|administrator.|administrator.|
-|Reject Leave|Reject Leave|Reject Leave||Leave rejected.||
+|Last Screen|Last Screen|Last Screen||Record closed.||
 """
 
 
@@ -319,9 +319,9 @@ def test_screen_cell_split_over_two_rows_is_one_screen() -> None:
     # and repeats the second line in every cell of the second row.
     chunks = error_message_chunks(make_section(SPLIT_SCREEN_CELL))
     assert [c.screen for c in chunks] == [
-        "Approve Leave",
-        "Apply Leave / Apply Bulk Short Leave",
-        "Reject Leave",
+        "First Screen",
+        "Screen A / Screen B Short Form",
+        "Last Screen",
     ]
     assert chunks[1].text.split("\n")[1:] == [
         "Not configured.",
