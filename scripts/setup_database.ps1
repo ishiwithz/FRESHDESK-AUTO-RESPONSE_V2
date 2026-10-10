@@ -25,7 +25,9 @@ param(
     [string]$DbHost = 'localhost',
     [int]$Port = 5432,
     [string]$SuperUser = 'postgres',
-    [string]$EnvFile = (Join-Path (Split-Path -Parent $PSScriptRoot) '.env')
+    # Empty = the .env in the repository root (resolved below: Windows PowerShell 5.1 leaves
+    # $PSScriptRoot empty in param() defaults when the script is run with -File).
+    [string]$EnvFile = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,6 +101,7 @@ function Invoke-Psql([string[]]$PsqlArgs, [string]$Password, [string]$KbPassword
 }
 
 $scriptsDir = $PSScriptRoot
+if ($EnvFile -eq '') { $EnvFile = Join-Path (Split-Path -Parent $scriptsDir) '.env' }
 $connection = @('-X', '-h', $DbHost, '-p', "$Port", '-U', $SuperUser)
 $script:PsqlExit = 0
 

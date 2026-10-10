@@ -169,3 +169,37 @@ def test_env_parser_matches_dotenv_rules(tmp_path: Path) -> None:
     )
     got = dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
     assert got == {name: expected for name, (_, expected) in ENV_CASES.items()}
+
+
+@pytest.mark.skipif(POWERSHELL is None, reason="powershell.exe is not available")
+def test_default_env_file_is_found_when_run_with_file(tmp_path: Path) -> None:
+    # Windows PowerShell 5.1 leaves $PSScriptRoot empty in param() defaults under -File, so the
+    # .env next to scripts/ must be resolved in the script body. The bogus -PsqlPath stops the
+    # script before it ever runs psql.
+    repo = tmp_path / "repo"
+    shutil.copytree(REPO / "scripts", repo / "scripts")
+    (repo / ".env").write_text("POSTGRES_PASSWORD=abc123\n", encoding="utf-8")
+    missing_psql = tmp_path / "no-psql" / "psql.exe"
+    assert POWERSHELL is not None
+    result = subprocess.run(
+        [
+            POWERSHELL,
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(repo / "scripts" / "setup_database.ps1"),
+            "-PsqlPath",
+            str(missing_psql),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        check=False,
+    )
+    out = norm(result.stdout + result.stderr)
+    assert result.returncode == 1
+    assert f"Reading POSTGRES_PASSWORD from {repo / '.env'}" in out
+    assert "psql was not found" in out
