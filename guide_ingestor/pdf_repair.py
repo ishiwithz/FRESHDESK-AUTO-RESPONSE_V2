@@ -245,10 +245,10 @@ def _anchors(
     Default: after the nearest preceding page line on the reading-order chain. When the
     rebuilt line's paragraph continues on a kept line, directly before that line instead.
     """
-    tokens = [_line_words(line) for line in lines]
+    tokens = [_line_words(line) for line in lines]  # a line without words (a rule) never anchors
     chain = _align(
         [
-            [] if i in rebuilt or len(found) < 2 else _occurrences(found, md_text)
+            [] if i in rebuilt or not found else _occurrences(found, md_text)
             for i, found in enumerate(tokens)
         ],
         [len(found) for found in tokens],

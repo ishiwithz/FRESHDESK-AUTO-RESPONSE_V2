@@ -227,3 +227,26 @@ def test_second_line_beside_a_tall_icon_is_rebuilt_as_text_only() -> None:
         "This keeps the changes you made today.",
         "3. Press save and wait for the confirmation message.",
     ]
+
+
+def test_one_word_line_anchors_the_rebuilt_line() -> None:
+    markdown = (
+        "The colour of each box will be varied as\n\nfollows.\n\n"
+        "The colour shows the status of the record.\n\n[[IMG:5:1]]"
+    )
+    pieces = [
+        piece(72, 100, "The colour of each box will be varied as"),
+        piece(72, 120, "follows."),
+        piece(72, 160, "2. Click on the", 70),
+        piece(160, 160, "button to save."),
+        piece(72, 220, "The colour shows the status of the record."),
+    ]
+
+    fixed = repair_markdown(markdown, pieces, [icon("[[IMG:5:1]]", 145, 160)])
+
+    assert fixed.split("\n\n") == [
+        "The colour of each box will be varied as",
+        "follows.",
+        "2. Click on the [[IMG:5:1]] button to save.",
+        "The colour shows the status of the record.",
+    ]
