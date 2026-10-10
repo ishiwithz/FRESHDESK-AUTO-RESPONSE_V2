@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from typing import Any
 
 import pymupdf
 import pytest
@@ -11,6 +12,14 @@ def _png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
     pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, width, height))
     pix.set_rect(pix.irect, rgb)
     return bytes(pix.tobytes("png"))
+
+
+def _encoded(
+    colorspace: Any, size: tuple[int, int], color: tuple[int, ...], alpha: bool, fmt: str = "png"
+) -> bytes:
+    pix = pymupdf.Pixmap(colorspace, pymupdf.IRect(0, 0, *size), alpha)
+    pix.set_rect(pix.irect, color)
+    return bytes(pix.tobytes(fmt))
 
 
 def _synthetic_pdf() -> bytes:
@@ -65,9 +74,8 @@ def test_parse_returns_pages_markdown_and_markers(synthetic_pdf: bytes) -> None:
     assert markers == ["1", "2"]
     assert [img.marker for img in page2.images] == ["[[IMG:2:1]]", "[[IMG:2:2]]"]
     assert page2.markdown.index("[[IMG:2:1]]") < page2.markdown.index("[[IMG:2:2]]")
-    big, small = page2.images
-    assert big.width > small.width
-    assert big.height > small.height
+    # native pixel sizes, not the (different) sizes the images are drawn at
+    assert [(img.width, img.height) for img in page2.images] == [(400, 200), (20, 20)]
     for img in page2.images:
         assert img.png.startswith(b"\x89PNG")
         assert _png_size(img.png) == (img.width, img.height)
@@ -124,3 +132,54 @@ def test_temp_image_directory_removed(
     monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
     PyMuPdf4LlmParser().parse(synthetic_pdf, "synthetic.pdf")
     assert list(tmp_path.iterdir()) == []
+
+
+def test_vector_shapes_get_no_marker() -> None:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_textbox(pymupdf.Rect(72, 72, 520, 120), "Intro paragraph.", fontname="helv")
+    page.insert_image(pymupdf.Rect(72, 140, 272, 240), stream=_png(200, 100, (10, 120, 10)))
+    for i in range(3):  # a flowchart: filled boxes joined by lines
+        box = pymupdf.Rect(72 + i * 140, 300, 172 + i * 140, 350)
+        page.draw_rect(box, color=(0, 0, 0), fill=(0.8, 0.9, 1))
+        page.insert_textbox(box, f"Step {i}", fontname="helv", fontsize=10)
+        if i:
+            page.draw_line((box.x0 - 40, 325), (box.x0, 325), color=(0, 0, 0))
+
+    parsed = PyMuPdf4LlmParser().parse(bytes(doc.tobytes()), "shapes.pdf")
+
+    (only,) = parsed.pages
+    assert only.markdown.count("[[IMG:") == 1
+    assert [(i.width, i.height) for i in only.images] == [(200, 100)]
+    assert "![](" not in only.markdown
+
+
+def test_native_images_are_rgb_pngs_at_native_size() -> None:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    shown = [pymupdf.Rect(72, 72 + i * 120, 172, 132 + i * 120) for i in range(3)]
+    page.insert_image(shown[0], stream=_encoded(pymupdf.csRGB, (80, 40), (200, 0, 0, 128), True))
+    page.insert_image(shown[1], stream=_encoded(pymupdf.csGRAY, (60, 30), (90,), False))
+    page.insert_image(
+        shown[2], stream=_encoded(pymupdf.csCMYK, (50, 25), (0, 255, 255, 0), False, "jpeg")
+    )
+
+    (only,) = PyMuPdf4LlmParser().parse(bytes(doc.tobytes()), "formats.pdf").pages
+
+    assert [(i.width, i.height) for i in only.images] == [(80, 40), (60, 30), (50, 25)]
+    for img in only.images:
+        pix = pymupdf.Pixmap(img.png)
+        assert (pix.width, pix.height, pix.n, pix.alpha) == (img.width, img.height, 3, 0)
+    assert [i.marker for i in only.images] == ["[[IMG:1:1]]", "[[IMG:1:2]]", "[[IMG:1:3]]"]
+    red = pymupdf.Pixmap(only.images[0].png)
+    r, g, b = red.pixel(10, 10)
+    assert r > g and b > 100  # half-transparent red is flattened onto white, not onto black
+
+
+def test_layout_analyser_setting_is_restored(synthetic_pdf: bytes) -> None:
+    before = pymupdf._get_layout
+    PyMuPdf4LlmParser().parse(synthetic_pdf, "synthetic.pdf")
+    assert pymupdf._get_layout is before
+    with pytest.raises(PdfParseError):
+        PyMuPdf4LlmParser().parse(b"not a pdf", "broken.pdf")
+    assert pymupdf._get_layout is before

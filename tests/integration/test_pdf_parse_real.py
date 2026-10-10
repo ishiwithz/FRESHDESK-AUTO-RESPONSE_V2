@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import pymupdf
 import pytest
 
 from guide_ingestor.pdf_parse import ParsedDocument, PyMuPdf4LlmParser
@@ -19,22 +20,50 @@ def parsed() -> ParsedDocument:
     return PyMuPdf4LlmParser().parse(GUIDE.read_bytes(), GUIDE.name)
 
 
+@pytest.fixture(scope="module")
+def raster_counts() -> list[int]:
+    """Embedded raster instances with a non-empty bbox, per page (independent of the parser)."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pymupdf, "_get_layout", None)  # page loads are far slower with it on
+        doc = pymupdf.open(GUIDE)
+        return [
+            sum(1 for info in page.get_image_info() if not pymupdf.Rect(info["bbox"]).is_empty)
+            for page in doc
+        ]
+
+
+def _table_rows(markdown: str) -> list[str]:
+    return [line for line in markdown.splitlines() if line.startswith("|")]
+
+
 def test_absence_guide_has_148_pages(parsed: ParsedDocument) -> None:
     assert [p.number for p in parsed.pages] == list(range(1, 149))
 
 
-def test_page_34_has_screenshot_markers(parsed: ParsedDocument) -> None:
+def test_every_raster_instance_has_one_marker(
+    parsed: ParsedDocument, raster_counts: list[int]
+) -> None:
+    mismatches = {
+        p.number: (p.markdown.count("[[IMG:"), len(p.images), raster_counts[p.number - 1])
+        for p in parsed.pages
+        if not p.markdown.count("[[IMG:") == len(p.images) == raster_counts[p.number - 1]
+    }
+    assert mismatches == {}, "page: (markers, images, raster instances)"
+
+
+def test_page_34_images_have_native_sizes(parsed: ParsedDocument) -> None:
     page = parsed.pages[33]
-    assert page.markdown.count("[[IMG:34:") >= 3
-    assert len(page.images) >= 3
+    assert page.markdown.count("[[IMG:34:") == 3
+    assert sorted((i.width, i.height) for i in page.images) == [(118, 27), (296, 35), (447, 327)]
 
 
-def test_error_messages_appendix_page(parsed: ParsedDocument) -> None:
+def test_error_messages_appendix_keeps_its_tables(parsed: ParsedDocument) -> None:
     assert "Error and Information Messages" in parsed.pages[142].markdown
+    assert _table_rows(parsed.pages[142].markdown)
+    assert _table_rows(parsed.pages[143].markdown)
 
 
 def test_no_image_links_or_picture_text_left(parsed: ParsedDocument) -> None:
     for page in parsed.pages:
         assert "![](" not in page.markdown
         assert "picture text" not in page.markdown
-        assert page.markdown.count("[[IMG:") == len(page.images)
