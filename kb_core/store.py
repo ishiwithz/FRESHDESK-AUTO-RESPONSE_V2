@@ -214,7 +214,10 @@ def upsert_image(
     file_path: str,
     model: str | None,
 ) -> None:
-    """Insert the image if missing; a cached description is never replaced, only filled in."""
+    """Insert the image if missing; a cached description is never replaced, only filled in.
+
+    `file_path` is relative to IMAGES_DIR (`<hash>.png`), never an absolute path.
+    """
     conn.execute(
         "INSERT INTO kb_images (image_hash, kind, description, file_path, model) "
         "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (image_hash) DO UPDATE SET "

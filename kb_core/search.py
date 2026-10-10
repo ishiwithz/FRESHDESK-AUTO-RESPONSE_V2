@@ -34,6 +34,8 @@ type Conn = psycopg.Connection[dict[str, Any]]
 
 @dataclass(frozen=True)
 class ImageRef:
+    """An image linked to a chunk; `file_path` is `<hash>.png`, relative to IMAGES_DIR."""
+
     image_hash: str
     kind: str
     file_path: str

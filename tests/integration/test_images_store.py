@@ -86,6 +86,14 @@ def test_resolve_describes_once_and_caches(db: Conn, tmp_path: Path) -> None:
         "SELECT kind, model FROM kb_images WHERE image_hash = %s", (image_hash(deco_png),)
     ).fetchone()
     assert row == {"kind": "decorative", "model": None}
+    paths = db.execute(
+        "SELECT image_hash, file_path FROM kb_images WHERE image_hash = ANY(%s)",
+        ([image_hash(p) for p in (shot_png, icon_png, deco_png)],),
+    ).fetchall()
+    assert len(paths) == 3
+    for r in paths:
+        assert r["file_path"] == f"{r['image_hash']}.png"
+        assert (images_dir / r["file_path"]).is_file()
 
     # a second guide with the same screenshot: no AI call, file untouched
     mtime = (images_dir / f"{shot_hash}.png").stat().st_mtime_ns

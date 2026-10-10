@@ -82,6 +82,11 @@ def _replacement(kind: ImageKind, description: str | None) -> str:
     return screenshot_replacement(description)
 
 
+def _relative_path(digest: str) -> str:
+    """The path stored in `kb_images`: relative to IMAGES_DIR, so any machine can resolve it."""
+    return f"{digest}.png"
+
+
 def _save_png(images_dir: Path, digest: str, png: bytes) -> Path:
     """Write `<hash>.png` atomically unless it already exists."""
     path = images_dir / f"{digest}.png"
@@ -158,8 +163,8 @@ def _resolve_hash(
     digest = image_hash(first.png)
     real = next((i for i in images if kinds[i.marker] != "decorative"), None)
     if real is None:
-        path = _save_png(images_dir, digest, first.png)
-        upsert_image(conn, digest, "decorative", None, str(path), None)
+        _save_png(images_dir, digest, first.png)
+        upsert_image(conn, digest, "decorative", None, _relative_path(digest), None)
         return None
     cached = cached_image_description(conn, digest)
     if cached is not None:
@@ -167,8 +172,8 @@ def _resolve_hash(
         return cached
     kind = kinds[real.marker]
     description = _describe(ai, real, kind, contexts.get(real.marker, ""))
-    path = _save_png(images_dir, digest, real.png)
-    upsert_image(conn, digest, kind, description, str(path), vision_model)
+    _save_png(images_dir, digest, real.png)
+    upsert_image(conn, digest, kind, description, _relative_path(digest), vision_model)
     return description
 
 
