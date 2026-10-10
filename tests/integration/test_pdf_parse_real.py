@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pymupdf
@@ -21,6 +22,14 @@ def parsed() -> ParsedDocument:
 
 
 @pytest.fixture(scope="module")
+def plain_text() -> list[str]:
+    """PyMuPDF plain text per page, read independently of the parser."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pymupdf, "_get_layout", None)
+        return [page.get_text("text") for page in pymupdf.open(GUIDE)]
+
+
+@pytest.fixture(scope="module")
 def raster_counts() -> list[int]:
     """Embedded raster instances with a non-empty bbox, per page (independent of the parser)."""
     with pytest.MonkeyPatch.context() as patch:
@@ -30,6 +39,10 @@ def raster_counts() -> list[int]:
             sum(1 for info in page.get_image_info() if not pymupdf.Rect(info["bbox"]).is_empty)
             for page in doc
         ]
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z]{3,}", text.lower())
 
 
 def _table_rows(markdown: str) -> list[str]:
@@ -71,3 +84,29 @@ def test_no_image_links_or_picture_text_left(parsed: ParsedDocument) -> None:
     for page in parsed.pages:
         assert "![](" not in page.markdown
         assert "picture text" not in page.markdown
+
+
+def test_text_coverage_is_at_least_99_5_percent(
+    parsed: ParsedDocument, plain_text: list[str]
+) -> None:
+    total = missing = 0
+    for page, text in zip(parsed.pages, plain_text, strict=True):
+        present = set(_words(page.markdown))
+        page_words = _words(text)
+        total += len(page_words)
+        missing += sum(1 for word in page_words if word not in present)
+    assert missing / total <= 0.005, f"{missing} of {total} words missing"
+
+
+def test_inline_icon_steps_are_rebuilt_on_page_83(parsed: ParsedDocument) -> None:
+    markdown = parsed.pages[82].markdown
+    assert re.search(r"Click on \[\[IMG:83:\d+\]\] button to submit", markdown)
+    assert re.search(r"Click on the \[\[IMG:83:\d+\]\] button against", markdown)
+
+
+def test_text_in_diagrams_is_kept_on_page_35(parsed: ParsedDocument, plain_text: list[str]) -> None:
+    step = next(line for line in plain_text[34].splitlines() if line.startswith("III."))
+    markdown = " ".join(parsed.pages[34].markdown.lower().split())
+    words = re.findall(r"[a-z]{4,}", step.lower())
+    assert len(words) >= 5
+    assert all(word in markdown for word in words)

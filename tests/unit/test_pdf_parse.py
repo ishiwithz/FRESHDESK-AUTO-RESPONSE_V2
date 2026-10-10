@@ -5,8 +5,15 @@ from typing import Any
 
 import pymupdf
 import pytest
+from pymupdf4llm.helpers import pymupdf_rag
 
-from guide_ingestor.pdf_parse import PdfParseError, PyMuPdf4LlmParser, clean_markdown
+from guide_ingestor.pdf_parse import (
+    PageImage,
+    PdfParseError,
+    PyMuPdf4LlmParser,
+    _renumber,
+    clean_markdown,
+)
 
 
 def _png(width: int, height: int, rgb: tuple[int, int, int]) -> bytes:
@@ -233,3 +240,94 @@ def test_no_warning_when_every_raster_is_placed(
         parsed = PyMuPdf4LlmParser().parse(synthetic_pdf, "synthetic.pdf")
     assert parsed.unplaced_images == 0
     assert caplog.records == []
+
+
+def test_inline_icon_line_is_kept_in_one_line_with_one_marker() -> None:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text(
+        (72, 100), "1. Open the form from the main menu.", fontname="helv", fontsize=11
+    )
+    page.insert_text((72, 130), "2. Click on", fontname="helv", fontsize=11)
+    page.insert_image(pymupdf.Rect(135, 118, 151, 134), stream=_png(32, 32, (30, 30, 200)))
+    page.insert_text((156, 130), "button to save.", fontname="helv", fontsize=11)
+    page.insert_text((72, 160), "3. Close the form when finished.", fontname="helv", fontsize=11)
+
+    (only,) = PyMuPdf4LlmParser().parse(bytes(doc.tobytes()), "icon.pdf").pages
+
+    assert only.markdown.count("[[IMG:") == 1
+    assert "2. Click on [[IMG:1:1]] button to save." in only.markdown.splitlines()
+    assert only.markdown.index("1. Open") < only.markdown.index("[[IMG:1:1]]")
+    assert only.markdown.index("[[IMG:1:1]]") < only.markdown.index("3. Close")
+    assert [(i.width, i.height) for i in only.images] == [(32, 32)]
+
+
+def test_text_inside_a_drawn_callout_is_kept() -> None:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 90), "Intro sentence before the callout.", fontname="helv", fontsize=11)
+    for i in range(3):
+        box = pymupdf.Rect(72 + i * 150, 150, 202 + i * 150, 200)
+        page.draw_rect(box, color=(0, 0, 0), fill=(1, 1, 0.7))
+        page.insert_textbox(box, f"Remember step number {i}", fontname="helv", fontsize=10)
+        if i:
+            page.draw_line((box.x0 - 20, 175), (box.x0, 175), color=(0, 0, 0))
+
+    (only,) = PyMuPdf4LlmParser().parse(bytes(doc.tobytes()), "callout.pdf").pages
+
+    for i in range(3):
+        assert f"Remember step number {i}" in only.markdown.replace("\n", " ")
+    assert "[[IMG:" not in only.markdown and "![](" not in only.markdown
+
+
+def test_converter_hook_exists_and_is_restored_after_parsing(synthetic_pdf: bytes) -> None:
+    original = pymupdf_rag.is_significant
+    PyMuPdf4LlmParser().parse(synthetic_pdf, "synthetic.pdf")
+    assert pymupdf_rag.is_significant is original
+    with pytest.raises(PdfParseError):
+        PyMuPdf4LlmParser().parse(b"not a pdf", "broken.pdf")
+    assert pymupdf_rag.is_significant is original
+
+
+def test_missing_converter_hook_fails_loudly(
+    synthetic_pdf: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(pymupdf_rag, "is_significant")
+    with pytest.raises(PdfParseError, match=r"is_significant") as excinfo:
+        PyMuPdf4LlmParser().parse(synthetic_pdf, "synthetic.pdf")
+    assert "pymupdf4llm" in str(excinfo.value)
+
+
+def _nested_pdf(inner_px: int) -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_image(pymupdf.Rect(72, 100, 272, 200), stream=_png(200, 100, (10, 120, 10)))
+    page.insert_image(
+        pymupdf.Rect(100, 120, 140, 140), stream=_png(inner_px, inner_px, (200, 10, 10))
+    )
+    return bytes(doc.tobytes())
+
+
+@pytest.mark.parametrize(("inner_px", "expected"), [(15, 0), (16, 1)])
+def test_unplaced_images_ignore_rasters_under_16_px(
+    inner_px: int, expected: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="guide_ingestor.pdf_parse"):
+        parsed = PyMuPdf4LlmParser().parse(_nested_pdf(inner_px), "nested.pdf")
+
+    assert parsed.unplaced_images == expected
+    assert len([r for r in caplog.records if r.getMessage() == "unplaced images"]) == expected
+
+
+def test_markers_are_renumbered_in_order_of_appearance() -> None:
+    images = tuple(PageImage(f"[[IMG:4:{n}]]", bytes([n]), 20, 20) for n in (1, 2, 3))
+    markdown = "a [[IMG:4:2]]\n\nb [[IMG:4:1]]\n\nc [[IMG:4:3]]"
+
+    fixed, ordered = _renumber(markdown, images, 4)
+
+    assert fixed == "a [[IMG:4:1]]\n\nb [[IMG:4:2]]\n\nc [[IMG:4:3]]"
+    assert [(i.marker, i.png) for i in ordered] == [
+        ("[[IMG:4:1]]", b"\x02"),
+        ("[[IMG:4:2]]", b"\x01"),
+        ("[[IMG:4:3]]", b"\x03"),
+    ]
