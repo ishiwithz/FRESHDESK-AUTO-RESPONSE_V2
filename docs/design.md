@@ -142,8 +142,15 @@ by the TOC). Chapter 7 "Leave Entitlement Parameters" table from p. 136 (Paramet
 Result | If Null Value). Appendix A "8.1 Error and Information Messages" pp. 143–146 (Page | Message; an
 empty Page cell continues the previous screen; messages wrap inside a cell). The revision history is the
 final "Change Control" table (Version | Date | Description | Author — staff names; skipped). 23 unique
-large images (≥ 300×150) and 89 small ones. Section, token and heading-only counts for this version are
-re-measured in Phase 2 and recorded here.
+large images (≥ 300×150) and 89 small ones. Measured in Phase 2 (pipeline with FakeAI, so image texts are
+short): 81 printed TOC entries. 117 numbered sections: 81 confirmed by the TOC, 36 at deeper levels.
+25 are heading-only and dropped, so 92 remain; 15 of them are over 800 tokens. Their bodies hold 46,516
+tokens after the table clean-up (68,588 before). 145 chunks: 112 `section`, 23 `table_rows` (22 in
+Chapter 7, 4 columns after the collapse; 1 in 2.2) and 10 `error_messages` (one per screen of 8.1,
+77 message lines). 52,335 `embed_text` tokens; the largest chunk has 799. 142 raster instances: 122 of
+the 112 embedded images and 20 of inline images. Inline instances are hashed one by one, so there are 132
+distinct images: 22 screenshots, 104 icons, 6 decorative. 126 are shown in chunks (136 chunk-image
+links). 1 document link (`HBS-HRM-SOL`). The converter places every raster (`unplaced_images` = 0).
 Across all 50 guides: 2,166 pages; 49 have a printed Table of Contents; `HRM-HBS-MobileApp-QuickGuide.pdf`
 has none and uses unnumbered headings.
 Tolerate ±10% on counts in tests.

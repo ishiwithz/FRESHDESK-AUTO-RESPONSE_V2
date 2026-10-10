@@ -72,5 +72,8 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
 addopts = "-ra --strict-markers"
-markers = ["realguides: reads the real user-guide PDFs in data/user-guides (skipped when missing)"]
+markers = [
+    "realguides: reads the real user-guide PDFs in data/user-guides (skipped when missing)",
+    "slow: takes minutes; runs only when a -m expression is given (tests/integration/conftest.py)",
+]
 pythonpath = ["."]

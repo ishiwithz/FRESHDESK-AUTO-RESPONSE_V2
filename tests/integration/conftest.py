@@ -17,6 +17,17 @@ from tests.support.testdb import build_test_dsn, require_test_db_name
 REPO = Path(__file__).resolve().parents[2]
 
 
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """`slow` tests (all real guides, several minutes) run only when a `-m` expression is given,
+    e.g. `pytest -m realguides tests/integration`; a plain integration run skips them."""
+    if config.getoption("markexpr"):
+        return
+    skip = pytest.mark.skip(reason="slow: run with -m realguides (or -m slow)")
+    for item in items:
+        if item.get_closest_marker("slow") is not None:
+            item.add_marker(skip)
+
+
 def alembic_config(dsn: str) -> Config:
     cfg = Config(str(REPO / "alembic.ini"))
     cfg.set_main_option("script_location", str(REPO / "migrations"))
