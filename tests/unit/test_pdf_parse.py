@@ -331,3 +331,48 @@ def test_markers_are_renumbered_in_order_of_appearance() -> None:
         ("[[IMG:4:2]]", b"\x01"),
         ("[[IMG:4:3]]", b"\x03"),
     ]
+
+
+def test_both_lines_beside_a_tall_icon_are_kept_with_one_marker() -> None:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text(
+        (72, 100), "1. Open the form from the main menu.", fontname="helv", fontsize=11
+    )
+    page.insert_text((72, 130), "2. Click on", fontname="helv", fontsize=11)
+    page.insert_image(pymupdf.Rect(135, 118, 157, 140), stream=_png(44, 44, (30, 30, 200)))
+    page.insert_text((160, 130), "button to save the record.", fontname="helv", fontsize=11)
+    page.insert_text(
+        (72, 145), "This keeps the changes you made today.", fontname="helv", fontsize=11
+    )
+    page.insert_text((72, 175), "3. Close the form when finished.", fontname="helv", fontsize=11)
+
+    (only,) = PyMuPdf4LlmParser().parse(bytes(doc.tobytes()), "tall.pdf").pages
+
+    lines = [line for line in only.markdown.splitlines() if line.strip()]
+    assert lines[-4:] == [
+        "1. Open the form from the main menu.",
+        "2. Click on [[IMG:1:1]] button to save the record.",
+        "This keeps the changes you made today.",
+        "3. Close the form when finished.",
+    ]
+    assert only.markdown.count("[[IMG:") == 1
+
+
+def test_icon_drawn_over_spaces_gets_its_marker_between_the_words() -> None:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text(
+        (72, 100), "6. Open the form from the main menu.", fontname="helv", fontsize=11
+    )
+    before = "7. Click on"
+    page.insert_text(
+        (72, 130), f"{before}          Button to open it.", fontname="helv", fontsize=11
+    )
+    left = 72 + pymupdf.get_text_length(f"{before}  ", fontname="helv", fontsize=11)
+    page.insert_image(pymupdf.Rect(left, 120, left + 14, 134), stream=_png(28, 28, (30, 30, 200)))
+
+    (only,) = PyMuPdf4LlmParser().parse(bytes(doc.tobytes()), "spaces.pdf").pages
+
+    assert "7. Click on [[IMG:1:1]] Button to open it." in only.markdown.splitlines()
+    assert only.markdown.count("[[IMG:") == 1

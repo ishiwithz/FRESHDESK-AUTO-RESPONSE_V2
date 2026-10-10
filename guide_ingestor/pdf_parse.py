@@ -337,7 +337,8 @@ class PyMuPdf4LlmParser:
         page = doc[number - 1]
         matcher = _PageImages(doc, page, image_dir, native)
         markdown, images = _convert_page(chunk["text"], number, matcher)
-        markdown = repair_markdown(markdown, page_pieces(page), matcher.placed)
+        if matcher.placed:  # only lines next to a marked image are repaired
+            markdown = repair_markdown(markdown, page_pieces(page), matcher.placed)
         markdown, images = _renumber(markdown, images, number)
         parsed = ParsedPage(
             number=number, markdown=markdown, text=page.get_text("text"), images=images

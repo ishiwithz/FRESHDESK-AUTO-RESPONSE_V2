@@ -6,27 +6,41 @@ import pytest
 
 from guide_ingestor.pdf_parse import ParsedDocument, PyMuPdf4LlmParser
 
-GUIDE = (
-    Path(__file__).resolve().parents[2] / "data/user-guides/Absence Management/HBS-HRM-ABS-UGD.pdf"
-)
+GUIDES = Path(__file__).resolve().parents[2] / "data/user-guides"
+GUIDE = GUIDES / "Absence Management/HBS-HRM-ABS-UGD.pdf"
+TNA_GUIDE = GUIDES / "Time & Attendance/HBS-HRM-TNA-UGD.pdf"
+_SEPARATOR = re.compile(r"^\|(\s*:?-{3,}:?\s*\|)+\s*$")
 
-pytestmark = [
-    pytest.mark.realguides,
-    pytest.mark.skipif(not GUIDE.is_file(), reason="real Absence guide not present"),
-]
+pytestmark = [pytest.mark.realguides]
+
+
+def _present(path: Path) -> Path:
+    if not path.is_file():
+        pytest.skip(f"real guide {path.name} not present")
+    return path
+
+
+def _plain_text(path: Path) -> list[str]:
+    """PyMuPDF plain text per page, read independently of the parser."""
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(pymupdf, "_get_layout", None)
+        return [page.get_text("text") for page in pymupdf.open(path)]
 
 
 @pytest.fixture(scope="module")
 def parsed() -> ParsedDocument:
-    return PyMuPdf4LlmParser().parse(GUIDE.read_bytes(), GUIDE.name)
+    return PyMuPdf4LlmParser().parse(_present(GUIDE).read_bytes(), GUIDE.name)
+
+
+@pytest.fixture(scope="module")
+def tna() -> ParsedDocument:
+    """The Time & Attendance guide, parsed once (about 40 s)."""
+    return PyMuPdf4LlmParser().parse(_present(TNA_GUIDE).read_bytes(), TNA_GUIDE.name)
 
 
 @pytest.fixture(scope="module")
 def plain_text() -> list[str]:
-    """PyMuPDF plain text per page, read independently of the parser."""
-    with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(pymupdf, "_get_layout", None)
-        return [page.get_text("text") for page in pymupdf.open(GUIDE)]
+    return _plain_text(_present(GUIDE))
 
 
 @pytest.fixture(scope="module")
@@ -34,7 +48,7 @@ def raster_counts() -> list[int]:
     """Embedded raster instances with a non-empty bbox, per page (independent of the parser)."""
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(pymupdf, "_get_layout", None)  # page loads are far slower with it on
-        doc = pymupdf.open(GUIDE)
+        doc = pymupdf.open(_present(GUIDE))
         return [
             sum(1 for info in page.get_image_info() if not pymupdf.Rect(info["bbox"]).is_empty)
             for page in doc
@@ -110,3 +124,50 @@ def test_text_in_diagrams_is_kept_on_page_35(parsed: ParsedDocument, plain_text:
     words = re.findall(r"[a-z]{4,}", step.lower())
     assert len(words) >= 5
     assert all(word in markdown for word in words)
+
+
+def _table_blocks(markdown: str) -> list[list[str]]:
+    """Runs of consecutive markdown lines that start with "|"."""
+    blocks: list[list[str]] = []
+    previous = False
+    for line in markdown.split("\n"):
+        if line.startswith("|"):
+            if not previous:
+                blocks.append([])
+            blocks[-1].append(line)
+        previous = line.startswith("|")
+    return blocks
+
+
+@pytest.mark.parametrize("guide", ["parsed", "tna"])
+def test_every_table_block_is_well_formed(guide: str, request: pytest.FixtureRequest) -> None:
+    document: ParsedDocument = request.getfixturevalue(guide)
+    broken = [
+        (page.number, block[0][:40])
+        for page in document.pages
+        for block in _table_blocks(page.markdown)
+        if len(block) < 2 or _SEPARATOR.match(block[0]) or not _SEPARATOR.match(block[1])
+    ]
+    assert broken == [], "page, first line: no |---| right after the header row"
+
+
+def test_markers_sit_between_words_on_absence_page_69(parsed: ParsedDocument) -> None:
+    lines = [line for line in parsed.pages[68].markdown.splitlines() if "[[IMG:69:" in line]
+    assert len(lines) == 2
+    for line in lines:
+        assert re.fullmatch(r"\S.* \[\[IMG:69:\d+\]\] \S.*", line), line
+
+
+def test_tna_page_99_icon_line_follows_the_table_and_precedes_its_continuation(
+    tna: ParsedDocument,
+) -> None:
+    lines = [line for line in tna.pages[98].markdown.splitlines() if line.strip()]
+    (at,) = [n for n, line in enumerate(lines) if "[[IMG:99:1]]" in line]
+    rows = [n for n, line in enumerate(lines) if line.startswith("|")]
+    assert rows and max(rows) < at, "the rebuilt line must come after the whole table"
+    # Pick, from the PDF's own text, the last line the rebuilt line holds; the next PDF line
+    # continues the sentence and must directly follow the rebuilt line.
+    plain = [line for line in _plain_text(TNA_GUIDE)[98].splitlines() if _words(line)]
+    rebuilt = set(_words(lines[at]))
+    last = max(n for n, line in enumerate(plain) if set(_words(line)) <= rebuilt)
+    assert _words(lines[at + 1]) == _words(plain[last + 1])
