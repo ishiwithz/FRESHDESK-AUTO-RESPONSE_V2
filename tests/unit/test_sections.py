@@ -146,6 +146,78 @@ def test_bold_only_numbered_heading() -> None:
     ]
 
 
+def test_outdated_toc_number_matched_by_title() -> None:
+    toc = [TocEntry("2", "Setup", 1), TocEntry("2.2", "Navigation", 2)]
+    markdown = "\n\n".join(["## **2 Setup**", _prose("a"), "**2.1.1** **Navigation**", _prose("b")])
+    sections = _build(markdown, toc)
+    assert [(s.number, s.title, s.level) for s in sections] == [
+        ("2", "Setup", 1),
+        ("2.1.1", "Navigation", 3),
+    ]
+    assert sections[1].heading_path == PREFIX + "2 Setup > 2.1.1 Navigation"
+
+
+def test_level_four_heading_under_confirmed_parent() -> None:
+    toc = [TocEntry("2", "Setup", 1), TocEntry("2.1", "Leave Types", 2)]
+    markdown = "\n\n".join(
+        [
+            "## **2 Setup**",
+            _prose("a"),
+            "### **2.1 Leave Types**",
+            _prose("b"),
+            "**2.1.1** **Eligibility**",
+            _prose("c"),
+            "#### **2.1.1.1 Part Time**",
+            _prose("d"),
+        ]
+    )
+    sections = _build(markdown, toc)
+    assert [(s.number, s.title, s.level) for s in sections] == [
+        ("2", "Setup", 1),
+        ("2.1", "Leave Types", 2),
+        ("2.1.1", "Eligibility", 3),
+        ("2.1.1.1", "Part Time", 4),
+    ]
+    assert sections[3].heading_path == (
+        PREFIX + "2 Setup > 2.1 Leave Types > 2.1.1 Eligibility > 2.1.1.1 Part Time"
+    )
+
+
+def test_bold_numbered_line_without_confirmed_parent_is_text() -> None:
+    toc = [TocEntry("2", "Setup", 1), TocEntry("2.1", "Leave Types", 2)]
+    markdown = "\n\n".join(
+        [
+            "## **2 Setup**",
+            _prose("a"),
+            "**3.4.1** **Eligibility**",  # parent 3.4 never confirmed
+            "**2.1.1** **Eligibility**",  # parent 2.1 not yet seen: the TOC entry comes later
+            "1.2 Not shaped like a heading",
+            _prose("b"),
+            "2.5.1 Plain text that is not a heading either",
+        ]
+    )
+    sections = _build(markdown, toc)
+    assert [s.number for s in sections] == ["2"]
+    assert "**3.4.1** **Eligibility**" in sections[0].body
+    assert "**2.1.1** **Eligibility**" in sections[0].body
+
+
+def test_repeated_heading_is_body_text() -> None:
+    markdown = "\n\n".join(
+        [
+            "## **2 Setup**",
+            _prose("a"),
+            "### **2.1 Leave Types**",
+            _prose("b"),
+            "## **2 Setup**",
+            _prose("c"),
+        ]
+    )
+    sections = _build(markdown, NUMBERED_TOC)
+    assert [s.number for s in sections] == ["2", "2.1"]
+    assert "## **2 Setup**" in sections[1].body
+
+
 def test_list_step_with_toc_number_is_not_heading() -> None:
     toc = [TocEntry("1", "Introduction", 1), TocEntry("2", "Setup", 1)]
     markdown = "\n\n".join(

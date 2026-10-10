@@ -15,10 +15,15 @@ from functools import cache
 import tiktoken
 
 from guide_ingestor.outline import TocEntry, heading_match
+from guide_ingestor.outline import _norm as _normalise  # Task 6 moves this to kb_core.text
 
 HEADING_ONLY_TOKENS = 25  # decision 41: a smaller own body means a heading-only section
 _ROOT = "PeoplesHR"
 
+_LEADING_HASHES = re.compile(r"^#+\s*")
+_SECTION_LINE = re.compile(
+    r"^(?P<number>\d+(?:\.\d+)+)\s+(?P<title>\S.*)$"
+)  # 2+ parts, no dot after
 _MARKER = re.compile(r"\[\[IMG:\d+:\d+\]\]")
 _HASHES = re.compile(r"^(#{1,6})\s+(?P<title>\S.*)$")
 _STEP = re.compile(r"^(?:\d+|(?i:[ivxlc]+))\.\s")
@@ -64,6 +69,7 @@ class _Heading:
     number: str | None
     title: str
     level: int
+    rule: str = ""  # which numbered-heading rule found it: "a", "b" or "c" (decision 51)
 
 
 @dataclass
@@ -93,11 +99,51 @@ def _toc_headings(lines: Sequence[str], toc: list[TocEntry]) -> list[TocEntry | 
     return [None if line.lstrip().startswith("|") else heading_match(line, toc) for line in lines]
 
 
+def _clean_line(line: str) -> str:
+    """The heading line without `#` and bold marks (`**2.1.1** **Title**` -> `2.1.1 Title`)."""
+    return " ".join(_LEADING_HASHES.sub("", line.strip()).replace("**", "").split())
+
+
+def _beyond_toc(line: str, titles: dict[str, str], confirmed: set[str]) -> _Heading | None:
+    """Rules (b) and (c) of decision 51 for a `#` or bold line like `2.1.1 Navigation`."""
+    if not line.lstrip().startswith(("#", "**")):
+        return None
+    match = _SECTION_LINE.match(_clean_line(line))
+    if match is None:
+        return None
+    number, title = match["number"], match["title"]
+    level = number.count(".") + 1
+    if (toc_title := titles.get(_normalise(title))) is not None:
+        return _Heading(number, toc_title, level, "b")
+    if number.rpartition(".")[0] in confirmed:
+        return _Heading(number, title, level, "c")
+    return None
+
+
 def _headings_numbered(lines: Sequence[str], toc: list[TocEntry]) -> list[_Heading | None]:
-    return [
-        _Heading(entry.number, entry.title, entry.level) if entry else None
-        for entry in _toc_headings(lines, toc)
-    ]
+    """Decision 51: TOC match (a), outdated TOC number (b), level beyond the TOC (c); first only."""
+    titles = {_normalise(entry.title): entry.title for entry in reversed(toc)}
+    confirmed: set[str] = set()
+    seen: set[tuple[str | None, str]] = set()
+    result: list[_Heading | None] = []
+    for line, entry in zip(lines, _toc_headings(lines, toc), strict=True):
+        heading = (
+            _Heading(entry.number, entry.title, entry.level, "a")
+            if entry
+            else None
+            if line.lstrip().startswith("|")
+            else _beyond_toc(line, titles, confirmed)
+        )
+        if heading is not None:
+            key = (heading.number, _normalise(heading.title))
+            if key in seen:
+                heading = None
+            else:
+                seen.add(key)
+                if heading.number:
+                    confirmed.add(heading.number)
+        result.append(heading)
+    return result
 
 
 def _headings_unnumbered(lines: Sequence[str], toc: list[TocEntry]) -> list[_Heading | None]:
@@ -106,11 +152,13 @@ def _headings_unnumbered(lines: Sequence[str], toc: list[TocEntry]) -> list[_Hea
     counts = [_hash_count(line) for line, entry in zip(lines, matched, strict=True) if entry]
     smallest = min((count for count in counts if count), default=1)
     result: list[_Heading | None] = []
+    seen: set[str] = set()
     previous = 1
     for line, entry in zip(lines, matched, strict=True):
-        if entry is None:
+        if entry is None or entry.title in seen:  # a later repeat of a title is body text
             result.append(None)
             continue
+        seen.add(entry.title)
         hashes = _hash_count(line)
         level = hashes - smallest + 1 if hashes else previous
         previous = level
