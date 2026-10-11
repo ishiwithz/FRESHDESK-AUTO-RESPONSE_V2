@@ -163,15 +163,21 @@ def test_allowlist_covers_only_inside_a_term_occurrence():
 ### Task 2: Common patterns (layer 2) and the 8-digit catch-all (layer 5)
 
 **Files:**
-- Create: `kb_core/masking/patterns/__init__.py`, `email.py`, `phone.py`, `id_code.py`, `money.py`, `dob.py`, `long_number.py`
+- Create: `kb_core/masking/patterns/__init__.py`, `email.py`, `phone.py`, `id_code.py`, `employee_no.py`, `money.py`, `dob.py`, `long_number.py`
 - Test: `tests/unit/test_masking_patterns.py`
 
 **Interfaces:**
 - Consumes: `Span`, `Kind` (Task 1).
 - Produces: each module has `KIND: Kind`, `LAYER: int`, `VERIFIED = False` and `def find(text: str) -> list[Span]`.
-  - Kinds: email→EMAIL, phone→PHONE, id_code→NATIONAL_ID, money→AMOUNT, dob→DOB, long_number→NUMBER.
+  - Kinds: email→EMAIL, phone→PHONE, id_code→NATIONAL_ID, employee_no→EMPLOYEE_ID, money→AMOUNT, dob→DOB,
+    long_number→NUMBER.
   - Layer: 5 for long_number, 2 for the others.
-  - `patterns.COMMON = (email, phone, id_code, money, dob)` and `patterns.CATCH_ALL = long_number`.
+  - `patterns.COMMON = (email, phone, id_code, employee_no, money, dob)` and `patterns.CATCH_ALL = long_number`.
+- **employee_no** (owner, 2026-10-11: mask employee numbers). A number of 3–10 digits right after an employee
+  label: `Emp`, `Emp.`, `Emp No`, `Employee`, `Employee No`, `Employee Number(s)`, `Employee ID`, `EPF`, `EPF No`,
+  `Staff No`, `Staff ID`. The label is case-insensitive and may be followed by `:`, `#`, `-` or Markdown bold `**`.
+  A range after a label (`N to M`, `N - M`, `N–M`) masks both numbers. Only the number is masked; the label
+  stays.
 - Before matching, every `find` handles NBSP and other Unicode spaces, en/em dashes and `\r\n` the way it
   handles ASCII. Spans index the original text.
 
@@ -197,11 +203,14 @@ MUST_MASK = {
              "salary is 125000", "basic of 85,000.00", "allowance 7,500"],
   "DOB": ["DOB: 12/05/1990", "date of birth 1990-05-12", "born on 12 May 1990", "Birthday: May 12, 1990"],
   "NUMBER": ["123456789012", "9876543210123456"],
+  "EMPLOYEE_ID": ["Emp 204560", "Emp **204560**", "Employee No: 4521", "EPF 12345", "Emp. No 0042",
+                  "employee ID 98765", "Employee numbers 204500 to 204560"],
 }
 NEAR_MISS = ["version 2.3.1", "V 1.0.4", "section 8.1.2", "page 12 of 40", "2026-10-06", "06/10/2026",
              "on 12 May 2026", "10:30", "14:45:00", "ticket #12345", "ticket 1234567", "HBS-HRM-ABS-UGD",
              "PAY-PHIL", "50 days", "2 hours", "3 employees", "100%", "FY2026", "HTTP 404", "error 500",
-             "Windows 11", "Rs", "salary slip", "the basic rules"]
+             "Windows 11", "Rs", "salary slip", "the basic rules", "3 employees", "50 employees joined",
+             "Employee Self Service", "employee 3 of 10"]
 
 def test_every_pattern_is_unverified():
     assert all(m.VERIFIED is False for m in (*patterns.COMMON, patterns.CATCH_ALL))
@@ -358,7 +367,8 @@ def test_synthetic_leak_corpus(masker):
   - a subject, a body and two replies;
   - a requester and agent given in `known`;
   - other names in salutations, sign-offs and body sentences;
-  - every MUST_MASK value of Task 2, spread across the tickets;
+  - every MUST_MASK value of Task 2, spread across the tickets, including employee numbers and an employee-number
+    range;
   - salaries in several currencies;
   - a DOB;
   - `keep` terms: module names and screen labels from `allowlist.txt` plus the `masker` fixture's extra terms
@@ -409,7 +419,7 @@ def test_search_sends_only_masked_text(db, fake_ai, seeded_guides):   # integrat
   - (b) allow-list sources and the "inside a term occurrence" rule, applied to layers 2–5 only;
   - (c) the in-memory mapping and `unmask` for drafts (owner, 2026-10-11): never stored, logged or sent;
   - (d) the salutation rule and the Presidio score of 0.6;
-  - (e) the ID-like code rule;
+  - (e) the ID-like code rule, and the employee-number label rule (owner, 2026-10-11);
   - (f) decision 20 is superseded.
 - [ ] **Step 4: Run all gates; expect PASS.**
 - [ ] **Step 5: Commit** `feat(search): real masking on every query; docs for Phase 3`
