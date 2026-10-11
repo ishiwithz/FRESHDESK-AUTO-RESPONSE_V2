@@ -90,8 +90,59 @@ $env:PGPASSWORD = "<POSTGRES_PASSWORD from .env>"
 Remove-Item Env:PGPASSWORD
 ```
 
-Expected: 9 tables plus `alembic_version`, version `0001`, and a count of 0. Then
-`uv run python -m guide_ingestor scan` loads the guides.
+Expected: 9 tables plus `alembic_version`, version `0001`, and a count of 0. Then load the guides
+(next section).
+
+## First load
+
+The guide scan fills the empty database from `data/user-guides` once; later scans only pick up
+new, changed and removed files.
+
+1. **Set the AI keys in `.env`.** `OPENAI_API_KEY`, `VISION_MODEL` (a model that accepts images)
+   and `EMBEDDING_MODEL` (with `EMBEDDING_DIMENSIONS=1024`). Keep `DATABASE_URL` on
+   `localhost:5432` as above.
+2. **Run the scan** from the repository root:
+
+   ```powershell
+   uv run python -m guide_ingestor scan
+   ```
+
+   Before it reads any guide it checks the three models and sends one tiny image to
+   `VISION_MODEL` (decision 62). A wrong name or key, or a vision model that gives no text within
+   the icon-label limit, stops it with `Model check failed: ...` and exit code 2.
+3. **Expect about 1 to 2 hours.** The guides need about 1,300 vision calls (one per distinct
+   image that a chunk shows), made one after another, and one embedding call per guide. The last
+   line is `indexed=... unchanged=... inactivated=... skipped=... failed=... run_id=...`; the exit
+   code is 1 when any guide failed.
+4. **Read the failures** in the database (same `psql` call as in *Verify*):
+
+   ```sql
+   SELECT source_id, outcome, detail FROM ingestion_items
+    WHERE run_id = <run_id> AND outcome NOT IN ('indexed', 'unchanged');
+   SELECT status, stats, error FROM ingestion_runs WHERE id = <run_id>;
+   ```
+
+   A reason that is only an exception type (for example `OperationalError`) leaves out its
+   message on purpose; set `LOG_LEVEL=DEBUG` in `.env` and scan again to log the traceback. In
+   `stats`, check `undescribed_images` (images the vision model refused or answered empty,
+   decision 58) and `no_revision_cut` (a guide whose revision history was not found; check that
+   its staff names are not in its chunks, decision 59).
+5. **Re-run to retry.** A second `scan` retries only the failed guides (and new or changed
+   files). Indexed guides are `unchanged` and cost nothing, and every description already paid
+   for is cached in `kb_images` and reused.
+6. **Ctrl+C is safe.** It leaves the run row `running` (without a finish time), but nothing is
+   lost: the guides indexed so far are published and their descriptions cached. Scan again.
+7. **Check the result.** A second scan after a complete load reports `unchanged=50` and makes no
+   AI calls apart from the model check.
+
+Two options for later:
+
+- `scan --rebuild` builds every guide again as a new version, for example after a fix to the
+  chunking (decision 61). Cached descriptions are reused, so only the embeddings are paid for.
+  `scan --rebuild --guide PAY` rebuilds only that module's guides, country variants included.
+- `scan --allow-removals` is needed only when more than half of the active guides are gone from
+  `GUIDES_DIR` on purpose. Without it such a scan refuses and changes nothing (decision 60):
+  check `GUIDES_DIR` first.
 
 ## Later schema changes
 

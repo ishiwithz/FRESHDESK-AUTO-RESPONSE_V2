@@ -14,7 +14,8 @@ from typer.testing import CliRunner
 import guide_ingestor.cli as cli
 from guide_ingestor.naming import DuplicateGuideError
 from guide_ingestor.scan import MassRemovalError, Rebuild, ScanSummary, UnknownModuleError
-from kb_core.config import Settings
+from kb_core.ai import AIRetryableError, ModelCheckError
+from kb_core.config import MissingSettingError, Settings
 from kb_core.masking import MaskingUnavailableError
 from kb_core.search import SearchResult
 from tests.support.fake_ai import FakeAI
@@ -235,6 +236,59 @@ def test_scan_rebuild_of_an_unknown_module_exits_2(
 
     assert result.exit_code == 2
     assert result.stderr == "no guide in GUIDES_DIR has the module code XYZ\n"
+
+
+def test_scan_checks_the_models_before_parsing(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[object] = []
+
+    class Recording(FakeAI):
+        def verify_models(self, *, probe_vision: bool = False) -> None:
+            events.append(("verify", probe_vision))
+
+    def scanned(*args: Any, **kwargs: Any) -> ScanSummary:
+        events.append("scan")
+        return Scans()(*args, **kwargs)
+
+    monkeypatch.setattr(cli, "get_ai_client", lambda s: Recording())
+    monkeypatch.setattr(cli, "connect", Connections(Mock()))
+    monkeypatch.setattr(cli, "run_scan", scanned)
+
+    result = runner.invoke(cli.app, ["scan"])
+
+    assert result.exit_code == 0, result.output
+    assert events == [("verify", True), "scan"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ModelCheckError("VISION_MODEL 'gpt-x' was not found in the OpenAI account"),
+        AIRetryableError("OpenAI models (gpt-x) could not connect"),
+        MissingSettingError("OPENAI_API_KEY is not set"),
+    ],
+)
+def test_scan_stops_with_exit_2_when_the_model_check_fails(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    class Failing(FakeAI):
+        def verify_models(self, *, probe_vision: bool = False) -> None:
+            raise error
+
+    def client(settings: Settings) -> FakeAI:
+        if isinstance(error, MissingSettingError):
+            raise error
+        return Failing()
+
+    monkeypatch.setattr(cli, "get_ai_client", client)
+    monkeypatch.setattr(cli, "run_scan", _refuse)  # nothing parsed, no database (connect too)
+
+    result = runner.invoke(cli.app, ["scan"])
+
+    assert result.exit_code == 2
+    assert result.stderr == f"Model check failed: {error}\n"
+    assert result.stdout == ""
 
 
 def test_serve_verifies_models_before_scheduling_and_does_not_connect(

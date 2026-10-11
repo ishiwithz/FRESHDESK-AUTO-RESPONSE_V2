@@ -23,8 +23,8 @@ from guide_ingestor.scan import (
     require_guides_dir,
     run_scan,
 )
-from kb_core.ai import get_ai_client
-from kb_core.config import Settings, get_settings
+from kb_core.ai import AIClient, AIError, get_ai_client
+from kb_core.config import MissingSettingError, Settings, get_settings
 from kb_core.db import connect
 from kb_core.logs import configure_logging
 from kb_core.masking import MaskingUnavailableError
@@ -38,11 +38,15 @@ MISFIRE_GRACE_SECONDS = 3600  # a scan missed by up to an hour (host asleep, res
 
 
 def _scan_now(
-    settings: Settings, *, allow_removals: bool = False, rebuild: Rebuild | None = None
+    settings: Settings,
+    *,
+    ai: AIClient | None = None,
+    allow_removals: bool = False,
+    rebuild: Rebuild | None = None,
 ) -> ScanSummary:
     """One scan on its own autocommit connection (decision 23). The scheduled job never allows
     mass removals and never rebuilds (decisions 60, 61)."""
-    ai = get_ai_client(settings)
+    ai = ai or get_ai_client(settings)
     with closing(connect(settings.database_url, autocommit=True)) as conn:
         return run_scan(
             conn,
@@ -79,6 +83,18 @@ def build_scheduler(settings: Settings) -> BlockingScheduler:
         coalesce=True,
     )
     return scheduler
+
+
+def _checked_ai(settings: Settings) -> AIClient:
+    """The AI client after the model check with the vision probe, as `serve` does (decision 62):
+    a wrong model or key stops the scan before any guide is parsed (exit 2)."""
+    try:
+        ai = get_ai_client(settings)
+        ai.verify_models(probe_vision=True)
+    except (AIError, MissingSettingError) as exc:
+        typer.echo(f"Model check failed: {exc}", err=True)
+        raise typer.Exit(2) from None
+    return ai
 
 
 def _rebuild_selection(codes: list[str] | None) -> Rebuild:
@@ -130,9 +146,10 @@ def scan(
     except GuidesFolderMissingError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from None
+    ai = _checked_ai(s)
     selection = _rebuild_selection(guide) if rebuild else None
     try:
-        summary = _scan_now(s, allow_removals=allow_removals, rebuild=selection)
+        summary = _scan_now(s, ai=ai, allow_removals=allow_removals, rebuild=selection)
     except UnknownModuleError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from None
