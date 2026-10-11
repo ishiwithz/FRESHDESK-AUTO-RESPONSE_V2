@@ -534,7 +534,8 @@ All model calls go through `kb_core.ai` (one adapter; a fake implementation for 
 | Distillation | `LLM_MODEL` (small, cheap model chosen in the cost plan) |
 | Image descriptions | `VISION_MODEL` (must accept images; verify at startup) |
 
-Verify model names against the OpenAI API at startup (`models.retrieve`) and fail with a clear message.
+Verify model names against the OpenAI API at startup (`models.retrieve`) and fail with a clear message. On an Azure OpenAI / AI Foundry endpoint the model settings are deployment names, and each is
+verified with one tiny request instead (decision 64).
 
 `.env` keys (provide `.env.example`):
 ```

@@ -8,6 +8,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import Any
+from urllib.parse import urlsplit
 
 import openai
 import tiktoken
@@ -42,6 +43,17 @@ PROBE_PNG = base64.b64decode(
 
 
 BATCH_RUNNING = frozenset({"validating", "in_progress", "finalizing"})
+AZURE_HOST_SUFFIXES = (
+    ".openai.azure.com",
+    ".cognitiveservices.azure.com",
+    ".services.ai.azure.com",
+)
+
+
+def is_azure(base_url: str | None) -> bool:
+    """True for an Azure OpenAI / AI Foundry endpoint: the model settings are deployment names."""
+    host = urlsplit(base_url).hostname if base_url else None
+    return host is not None and host.endswith(AZURE_HOST_SUFFIXES)
 
 
 def _translate(operation: str, model: str, exc: openai.OpenAIError) -> AIError:
@@ -273,6 +285,8 @@ class OpenAIClient:
             ("LLM_MODEL", s.llm_model),
             ("VISION_MODEL", s.vision_model),
         ]
+        azure = is_azure(s.openai_base_url)
+        where = "as a deployment on the Azure endpoint" if azure else "in the OpenAI account"
         seen: set[str] = set()
         for key, name in checks:
             if name in seen:
@@ -280,11 +294,12 @@ class OpenAIClient:
             seen.add(name)
             self._log("verify_model", name, 1)
             try:
-                self._client.models.retrieve(name)
+                if azure:
+                    self._probe_deployment(key, name)
+                else:
+                    self._client.models.retrieve(name)
             except openai.NotFoundError:
-                raise ModelCheckError(
-                    f"{key} '{name}' was not found in the OpenAI account"
-                ) from None
+                raise ModelCheckError(f"{key} '{name}' was not found {where}") from None
             except openai.PermissionDeniedError:
                 raise ModelCheckError(
                     f"{key} '{name}' is not permitted for this OpenAI account"
@@ -293,6 +308,17 @@ class OpenAIClient:
                 raise _translate("models", name, exc) from None
         if probe_vision:
             self._probe_vision()
+
+    def _probe_deployment(self, key: str, name: str) -> None:
+        """Azure's models API lists base models, not deployments, so each deployment answers one
+        tiny request instead (the embedding probe also checks EMBEDDING_DIMENSIONS)."""
+        if key == "EMBEDDING_MODEL":
+            dims = self._settings.embedding_dimensions
+            self._client.embeddings.create(model=name, input=["ping"], dimensions=dims)
+        else:
+            self._client.responses.create(
+                model=name, input="Reply with OK.", max_output_tokens=PROBE_MAX_TOKENS
+            )
 
     def _probe_vision(self) -> None:
         """One tiny image with the smallest output limit the guide scan uses (an icon label):

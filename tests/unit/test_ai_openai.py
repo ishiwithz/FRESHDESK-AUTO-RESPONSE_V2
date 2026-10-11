@@ -363,6 +363,57 @@ def test_batch_calls_are_translated() -> None:
         client.submit_distill_batch({"a": masked(SECRET)}, "x")
 
 
+AZURE_URL = "https://res.openai.azure.com/openai/v1/"
+
+
+def make_azure_client(handler: Handler) -> OpenAIClient:
+    raw = openai.OpenAI(
+        api_key="test-key",
+        base_url=AZURE_URL,
+        max_retries=0,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    azure = settings(
+        openai_api_key="test-key",
+        openai_base_url=AZURE_URL,
+        embedding_model="emb-dev",
+        llm_model="chat-dev",
+        vision_model="chat-dev",
+    )
+    return OpenAIClient(azure, client=raw)
+
+
+def test_verify_models_on_azure_probes_each_deployment_once() -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "/models/" not in request.url.path  # Azure's models API does not know deployments
+        calls.append((request.url.path, json.loads(request.content)))
+        if request.url.path.endswith("/embeddings"):
+            return json_response(embeddings_body([[0.0] * 1024]))
+        return json_response(responses_body("OK"))
+
+    make_azure_client(handler).verify_models()
+    assert [(path.rsplit("/", 1)[1], body["model"]) for path, body in calls] == [
+        ("embeddings", "emb-dev"),
+        ("responses", "chat-dev"),
+    ]
+    assert calls[0][1]["dimensions"] == 1024
+    assert calls[1][1]["max_output_tokens"] == 16
+
+
+def test_verify_models_on_azure_names_a_missing_deployment() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/embeddings"):
+            return json_response(embeddings_body([[0.0] * 1024]))
+        return json_response({"error": {"code": "DeploymentNotFound", "message": "x"}}, 404)
+
+    with pytest.raises(
+        ModelCheckError, match="LLM_MODEL 'chat-dev' was not found as a deployment on the Azure"
+    ):
+        make_azure_client(handler).verify_models()
+
+
 def test_verify_models_403_names_env_key() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return json_response({"error": {"message": "no access", "type": "x"}}, 403)
