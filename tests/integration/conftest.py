@@ -12,7 +12,7 @@ from dotenv import dotenv_values
 from psycopg import sql
 
 from kb_core.db import connect, sqlalchemy_url
-from tests.support.testdb import build_test_dsn, require_test_db_name
+from tests.support.testdb import build_test_dsn, refuse_machine_database, require_test_db_name
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -38,9 +38,14 @@ def alembic_config(dsn: str) -> Config:
 
 @pytest.fixture(scope="session")
 def migrated_dsn() -> str:
-    env = {**dotenv_values(REPO / ".env"), **os.environ}
-    dsn = build_test_dsn({k: v for k, v in env.items() if v is not None})
+    raw = {**dotenv_values(REPO / ".env"), **os.environ}
+    env = {k: v for k, v in raw.items() if v is not None}
+    dsn = build_test_dsn(env)
     name = require_test_db_name(dsn)
+    try:
+        refuse_machine_database(dsn, env)
+    except ValueError as exc:
+        pytest.fail(str(exc))
     parsed = urlparse(dsn)
     admin_dsn = urlunparse(parsed._replace(path="/postgres"))
     try:

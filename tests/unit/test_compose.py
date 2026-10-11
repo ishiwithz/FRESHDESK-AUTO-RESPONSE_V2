@@ -17,6 +17,11 @@ def test_postgres_bound_to_localhost() -> None:
     assert all(str(p).startswith("127.0.0.1:") for p in pg["ports"])
 
 
+def test_postgres_host_port_defaults_to_5433() -> None:
+    """Port 5432 is the machine's PostgreSQL, the real knowledge base (decisions 14, 36)."""
+    assert compose["services"]["postgres"]["ports"] == ["127.0.0.1:${POSTGRES_PORT:-5433}:5432"]
+
+
 def test_app_services_share_one_image() -> None:
     names = ["migrate", "kb-guide-ingestor", "kb-ticket-ingestor"]
     assert {compose["services"][n]["image"] for n in names} == {"peopleshr-kb:latest"}
