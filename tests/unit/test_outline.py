@@ -255,6 +255,7 @@ def test_find_body_skips_front_matter_and_change_control() -> None:
     body = find_body(doc, _toc())
     assert (body.first_page, body.last_page) == (5, 6)
     assert body.first_heading == "# **1 Overview**"
+    assert body.start_from_contents is True
     assert body.cut_heading is not None
     assert body.cut_heading.strip("#* ") == "Change Control"
     text = "\n".join(page for _, page in body_pages(doc, body, CODE))
@@ -273,6 +274,7 @@ def test_find_body_without_toc() -> None:
     body = find_body(doc, [])
     assert (body.first_page, body.last_page) == (4, 5)
     assert body.first_heading == "## **Using the App**"
+    assert body.start_from_contents is False
     assert body.cut_heading is None
     pages = body_pages(doc, body, CODE)
     assert pages[0][1].startswith("## **Using the App**")
@@ -382,6 +384,7 @@ def test_find_body_when_the_first_toc_heading_is_missing_uses_the_first_heading(
     )
     body = find_body(doc, _toc())
     assert (body.first_page, body.first_heading) == (5, "## **Using Things**")
+    assert body.start_from_contents is False  # the fallback is reported (decision 59)
 
 
 def test_body_range_is_frozen() -> None:

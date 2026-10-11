@@ -80,6 +80,7 @@ class BodyRange:
     last_page: int
     cut_heading: str | None  # the revision-history line that ends the body, if any
     first_heading: str | None  # the line the body starts at on `first_page`
+    start_from_contents: bool = False  # the start is the heading of the first contents entry
 
 
 @dataclass(frozen=True)
@@ -410,6 +411,7 @@ def find_body(doc: ParsedDocument, toc: list[TocEntry]) -> BodyRange:
     toc_range = _toc_range(doc)
     first = toc_range.stop if toc_range else 1  # the cover is page 1
     start = _toc_start(pages, first, toc) if toc else None
+    from_contents = start is not None
     if start is None:
         start = _first_heading_start(pages, first)
     if start is None:
@@ -421,6 +423,7 @@ def find_body(doc: ParsedDocument, toc: list[TocEntry]) -> BodyRange:
         last_page=doc.pages[last].number,
         cut_heading=cut_heading,
         first_heading=start.text,
+        start_from_contents=from_contents,
     )
 
 

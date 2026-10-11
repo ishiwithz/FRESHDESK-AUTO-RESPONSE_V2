@@ -59,6 +59,7 @@ from kb_core.store import Conn, NewChunk, NewDocument
 log = logging.getLogger(__name__)
 
 MIN_RESPLIT_TOKENS = 100  # R22: the smallest budget a chunk is split again with
+CUT_HEADING_CHARS = 80  # of the revision-history line in the body log line
 
 _MARKER = re.compile(r"\[\[IMG:\d+:\d+\]\]")
 
@@ -81,6 +82,8 @@ class GuideVersion:
     oversized: int  # chunks stored over the token limit (an unsplittable message, row or image)
     unplaced_images: int  # images the converter dropped (`ParsedDocument.unplaced_images`)
     undescribed_images: int  # shown images left without text: refused or empty answer
+    no_revision_cut: bool = False  # the body runs to the last page: no revision history found
+    no_contents_start: bool = False  # the contents list's first heading was not found
 
 
 @dataclass(frozen=True)
@@ -115,7 +118,9 @@ def build_guide(
     parsed = parser.parse(data, guide.source_id)
     doc_code = doc_code_from_pages(parsed)
     toc = parse_printed_toc(parsed)
-    pages = body_pages(parsed, _body(parsed, toc, guide), doc_code)
+    body = _body(parsed, toc, guide)
+    _log_body(body, toc, guide)
+    pages = body_pages(parsed, body, doc_code)
     sections = [_prepared(s) for s in build_sections(pages, toc, guide.module_name)]
     limit = settings.max_chunk_tokens
     drafts = [draft for section in sections for draft in _drafts(section, limit)]
@@ -148,6 +153,8 @@ def build_guide(
         oversized=oversized,
         unplaced_images=parsed.unplaced_images,
         undescribed_images=_undescribed(resolved),
+        no_revision_cut=body.cut_heading is None,
+        no_contents_start=_contents_start_missed(body, toc),
     )
 
 
@@ -172,6 +179,31 @@ def _body(parsed: ParsedDocument, toc: list[TocEntry], guide: GuideFile) -> Body
         return find_body(parsed, toc)
     except ValueError as exc:
         raise GuideBuildError(f"{guide.source_id}: {exc}") from exc
+
+
+def _contents_start_missed(body: BodyRange, toc: Sequence[TocEntry]) -> bool:
+    """The guide has a contents list but its first entry's heading was not found (the body then
+    starts at the first markdown heading after the front matter)."""
+    return bool(toc) and not body.start_from_contents
+
+
+def _log_body(body: BodyRange, toc: Sequence[TocEntry], guide: GuideFile) -> None:
+    """One line per guide: where its body is and what ended it (decision 59). WARNING when no
+    revision history cut the body (its staff names could reach the chunks) or the contents
+    list's first heading was not found."""
+    suspect = body.cut_heading is None or _contents_start_missed(body, toc)
+    log.log(
+        logging.WARNING if suspect else logging.INFO,
+        "guide body",
+        extra={
+            "file": guide.source_id,
+            "first_page": body.first_page,
+            "last_page": body.last_page,
+            "cut_heading": body.cut_heading[:CUT_HEADING_CHARS] if body.cut_heading else None,
+            "start_from_contents": body.start_from_contents,
+            "contents_entries": len(toc),
+        },
+    )
 
 
 def _prepared(section: Section) -> Section:

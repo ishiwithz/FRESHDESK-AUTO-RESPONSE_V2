@@ -26,6 +26,8 @@ from tests.support.fake_guides import (
     BROKEN,
     STAFF_NAME,
     FakeParser,
+    NoRevisionParser,
+    StaleContentsParser,
     standard_body,
     write_guide,
 )
@@ -199,6 +201,8 @@ def test_first_scan_indexes_guides(kb: Conn, settings: Settings) -> None:
         "oversized": 0,
         "unplaced_images": 0,
         "undescribed_images": 0,
+        "no_revision_cut": 0,
+        "no_contents_start": 0,
     }
     assert run["finished_at"] is not None
     assert _items(kb, summary.run_id) == {ABS: ("indexed", None), PAY: ("indexed", None)}
@@ -401,6 +405,21 @@ def test_an_authentication_error_still_fails_the_guides(kb: Conn, settings: Sett
         "failed",
         "AIFatalError: OpenAI responses (fake) failed with status 401",
     )
+
+
+@pytest.mark.parametrize(
+    ("parser", "stat"),
+    [(NoRevisionParser(), "no_revision_cut"), (StaleContentsParser(), "no_contents_start")],
+)
+def test_run_stats_count_guides_with_a_suspect_body(
+    kb: Conn, settings: Settings, parser: FakeParser, stat: str
+) -> None:
+    summary = _scan(kb, settings, parser=parser)
+
+    assert _counts(summary) == (2, 0, 0, 0, 0)  # counted, not failed
+    stats = _run(kb, summary.run_id)["stats"]
+    assert stats[stat] == 2
+    assert stats["no_revision_cut"] + stats["no_contents_start"] == 2
 
 
 def test_scans_do_not_overlap(kb: Conn, settings: Settings, migrated_dsn: str) -> None:

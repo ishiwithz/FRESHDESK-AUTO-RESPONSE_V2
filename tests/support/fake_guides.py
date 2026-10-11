@@ -10,6 +10,7 @@ chunk. Every `[[IMG:3:n]]` marker in the body becomes a page image.
 import re
 import uuid
 from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
 
 from guide_ingestor.pdf_parse import PageImage, ParsedDocument, ParsedPage, PdfParseError
@@ -98,3 +99,25 @@ class FakeParser:
             ParsedPage(4, change_control, f"{CODE}\nChange Control\n{STAFF_NAME}\n", ()),
         )
         return ParsedDocument(pages=pages, unplaced_images=self.unplaced_images)
+
+
+class NoRevisionParser(FakeParser):
+    """A guide without a revision history: the Change Control page is missing."""
+
+    def parse(self, data: bytes, name: str) -> ParsedDocument:
+        parsed = super().parse(data, name)
+        return replace(parsed, pages=parsed.pages[:3])
+
+
+class StaleContentsParser(FakeParser):
+    """A contents list whose first entry has no heading in the body (an outdated list)."""
+
+    def parse(self, data: bytes, name: str) -> ParsedDocument:
+        parsed = super().parse(data, name)
+        contents = parsed.pages[1]
+        text = contents.text.replace(
+            "Table of Contents\n", "Table of Contents\n0\nRelease Notes ......... 3\n", 1
+        )
+        return replace(
+            parsed, pages=(parsed.pages[0], replace(contents, text=text), *parsed.pages[2:])
+        )

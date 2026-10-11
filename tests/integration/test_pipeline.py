@@ -19,7 +19,15 @@ from kb_core.ai import AIFatalError
 from kb_core.config import Settings
 from kb_core.store import NewChunk
 from tests.support.fake_ai import FakeAI
-from tests.support.fake_guides import STAFF_NAME, FakeParser, sentences, standard_body, write_guide
+from tests.support.fake_guides import (
+    STAFF_NAME,
+    FakeParser,
+    NoRevisionParser,
+    StaleContentsParser,
+    sentences,
+    standard_body,
+    write_guide,
+)
 
 type Conn = psycopg.Connection[dict[str, Any]]
 
@@ -430,6 +438,55 @@ def test_unplaced_images_are_reported(db: Conn, tmp_path: Path) -> None:
         _settings(tmp_path),
     )
     assert (version.unplaced_images, version.oversized) == (3, 0)
+
+
+# --- body range signal (decision 59) ----------------------------------------------------------
+
+
+def _body_record(caplog: pytest.LogCaptureFixture) -> logging.LogRecord:
+    [record] = [r for r in caplog.records if r.getMessage() == "guide body"]
+    return record
+
+
+def test_body_range_is_logged_once_per_guide(
+    db: Conn, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    guide = _guide(tmp_path, standard_body("leave"))
+    with caplog.at_level(logging.INFO, logger="guide_ingestor.pipeline"):
+        version = build_guide(
+            db, FakeAI(), FakeParser(), guide, guide.path.read_bytes(), _settings(tmp_path)
+        )
+    record = _body_record(caplog)
+    assert record.levelno == logging.INFO
+    fields = record.__dict__
+    assert (fields["file"], fields["first_page"], fields["last_page"]) == (guide.source_id, 3, 3)
+    assert fields["cut_heading"] == "## Change Control"
+    assert (fields["start_from_contents"], fields["contents_entries"]) == (True, 2)
+    assert (version.no_revision_cut, version.no_contents_start) == (False, False)
+
+
+@pytest.mark.parametrize(
+    ("parser", "flags"),
+    [(NoRevisionParser(), (True, False)), (StaleContentsParser(), (False, True))],
+)
+def test_missing_revision_cut_or_contents_start_is_a_warning(
+    db: Conn,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    parser: FakeParser,
+    flags: tuple[bool, bool],
+) -> None:
+    guide = _guide(tmp_path, standard_body("leave"))
+    with caplog.at_level(logging.INFO, logger="guide_ingestor.pipeline"):
+        version = build_guide(
+            db, FakeAI(), parser, guide, guide.path.read_bytes(), _settings(tmp_path)
+        )
+    assert version.chunks  # the guide is not failed
+    assert (version.no_revision_cut, version.no_contents_start) == flags
+    record = _body_record(caplog)
+    assert record.levelno == logging.WARNING
+    assert (record.__dict__["cut_heading"] is None) is flags[0]
+    assert record.__dict__["start_from_contents"] is not flags[1]
 
 
 # --- guides without content -------------------------------------------------------------------
