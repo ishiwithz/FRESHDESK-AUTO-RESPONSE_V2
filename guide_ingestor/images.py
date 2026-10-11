@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Literal
 
 from guide_ingestor.pdf_parse import PageImage, ParsedDocument
-from kb_core.ai import AIClient
+from kb_core.ai import AIClient, AIFatalError
 from kb_core.store import Conn, cached_image_description, upsert_image
 
 type ImageKind = Literal["screenshot", "icon", "decorative"]
@@ -41,6 +41,7 @@ ICON_PROMPT = "Name this user-interface icon. Answer with only the icon's name, 
 SCREENSHOT_MAX_TOKENS = 200  # output limit of a screenshot description (decision 57)
 ICON_MAX_TOKENS = 16  # output limit of an icon label; the Responses API minimum (decision 57)
 ICON_LABEL_MAX_WORDS = 4  # a longer label is shown as the generic `[icon]`
+REFUSED_IMAGE_STATUS = 400  # the vision API refuses this one image (decision 58)
 
 _MARKER = re.compile(r"([ \t]*)(\[\[IMG:\d+:\d+\]\])([ \t]*)")
 _LABEL_QUOTES = " \t\r\n\"'`*‘’“”"  # noqa: RUF001
@@ -152,8 +153,8 @@ def resolve_images(
     Returns the resolution per marker. Decorative images get a row without description and no AI
     call; when a hash is decorative on one page and real on another, the real kind and its
     description win. Rows exist before the caller publishes the version that links to them. An
-    image without a description (an empty answer) gets no text and no row; `source_id` names the
-    guide in the log.
+    image without a description (an empty answer, or one the vision API refuses) gets no text
+    and no row and is logged as a warning; `source_id` names the guide in the log.
     """
     entries = [(page.number, image) for page in doc.pages for image in page.images]
     hashes = {image.marker: image_hash(image.png) for _, image in entries}
@@ -192,8 +193,9 @@ def _resolve_hash(
     vision_model: str,
     source_id: str,
 ) -> str | None:
-    """Describe one distinct image (unless cached) and store it; None when it is decorative or
-    the answer is empty (then nothing is stored, so a later build asks again)."""
+    """Describe one distinct image (unless cached) and store it; None when it is decorative, the
+    answer is empty or the vision API refuses the image with a 400 (decision 58). Then nothing
+    is stored, so a later build asks again; any other AI error fails the guide."""
     first = images[0]
     digest = image_hash(first.png)
     real = next((i for i in images if kinds[i.marker] != "decorative"), None)
@@ -206,7 +208,13 @@ def _resolve_hash(
         _save_png(images_dir, digest, real.png)
         return cached
     kind = kinds[real.marker]
-    description = _describe(ai, real, kind, contexts.get(real.marker, ""))
+    try:
+        description = _describe(ai, real, kind, contexts.get(real.marker, ""))
+    except AIFatalError as exc:
+        if exc.status_code != REFUSED_IMAGE_STATUS:  # authentication, model: the guide fails
+            raise
+        _log_undescribed(source_id, digest, kind, str(exc))
+        return None
     if not description.strip():
         _log_undescribed(source_id, digest, kind, "empty answer")
         return None

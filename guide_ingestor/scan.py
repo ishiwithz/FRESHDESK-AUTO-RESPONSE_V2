@@ -40,7 +40,7 @@ log = logging.getLogger(__name__)
 SCAN_LOCK_KEY = 72_000_001
 UNMATCHED_DETAIL = "name does not match GUIDE_FILE_PATTERN"
 _OUTCOMES = ("indexed", "unchanged", "inactivated", "skipped", "failed")
-_STATS = (*_OUTCOMES, "oversized", "unplaced_images")
+_STATS = (*_OUTCOMES, "oversized", "unplaced_images", "undescribed_images")
 _REASON_CHARS = 200
 # Errors whose message is written for people and holds no guide text; any other error is
 # reported by its type only (a database error can quote the row it refused).
@@ -168,6 +168,7 @@ def _scan_guide(
         return
     counts["oversized"] += version.oversized
     counts["unplaced_images"] += version.unplaced_images
+    counts["undescribed_images"] += version.undescribed_images
     _record(conn, run_id, guide.source_id, "indexed", counts, chunks=len(version.chunks))
 
 

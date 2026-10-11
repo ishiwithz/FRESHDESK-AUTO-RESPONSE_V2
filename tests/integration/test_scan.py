@@ -18,7 +18,7 @@ from guide_ingestor.scan import (
     ScanSummary,
     run_scan,
 )
-from kb_core.ai import AIRetryableError
+from kb_core.ai import AIFatalError, AIRetryableError
 from kb_core.config import Settings
 from kb_core.db import connect
 from tests.support.fake_ai import FakeAI
@@ -55,6 +55,19 @@ class HugeDescriptionAI(FakeAI):
     ) -> str:
         super().describe_image(png, context, max_output_tokens=max_output_tokens)
         return " ".join(["grid"] * 900)
+
+
+class RefusingAI(FakeAI):
+    """The vision API refuses every image with `status`."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__()
+        self.status = status
+
+    def describe_image(
+        self, png: bytes, context: str, *, max_output_tokens: int | None = None
+    ) -> str:
+        raise AIFatalError(f"OpenAI responses (fake) failed with status {self.status}", self.status)
 
 
 class Borrowed:
@@ -185,6 +198,7 @@ def test_first_scan_indexes_guides(kb: Conn, settings: Settings) -> None:
         "failed": 0,
         "oversized": 0,
         "unplaced_images": 0,
+        "undescribed_images": 0,
     }
     assert run["finished_at"] is not None
     assert _items(kb, summary.run_id) == {ABS: ("indexed", None), PAY: ("indexed", None)}
@@ -370,6 +384,23 @@ def test_run_stats_count_oversized_chunks_and_unplaced_images(kb: Conn, settings
 
     stats = _run(kb, summary.run_id)["stats"]
     assert (stats["indexed"], stats["oversized"], stats["unplaced_images"]) == (2, 2, 6)
+
+
+def test_refused_images_are_counted_and_the_guides_indexed(kb: Conn, settings: Settings) -> None:
+    summary = _scan(kb, settings, RefusingAI(400))
+
+    assert _counts(summary) == (2, 0, 0, 0, 0)
+    assert _run(kb, summary.run_id)["stats"]["undescribed_images"] == 2
+
+
+def test_an_authentication_error_still_fails_the_guides(kb: Conn, settings: Settings) -> None:
+    summary = _scan(kb, settings, RefusingAI(401))
+
+    assert _counts(summary) == (0, 0, 0, 0, 2)
+    assert _items(kb, summary.run_id)[ABS] == (
+        "failed",
+        "AIFatalError: OpenAI responses (fake) failed with status 401",
+    )
 
 
 def test_scans_do_not_overlap(kb: Conn, settings: Settings, migrated_dsn: str) -> None:

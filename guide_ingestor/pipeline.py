@@ -80,6 +80,7 @@ class GuideVersion:
     links: DocumentLinks  # (target code, link text)
     oversized: int  # chunks stored over the token limit (an unsplittable message, row or image)
     unplaced_images: int  # images the converter dropped (`ParsedDocument.unplaced_images`)
+    undescribed_images: int  # shown images left without text: refused or empty answer
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,7 @@ def build_guide(
         links=_links(pages),
         oversized=oversized,
         unplaced_images=parsed.unplaced_images,
+        undescribed_images=_undescribed(resolved),
     )
 
 
@@ -253,6 +255,13 @@ def _images_in_use(parsed: ParsedDocument, drafts: Sequence[_Draft]) -> ParsedDo
         for page in parsed.pages
     )
     return replace(parsed, pages=pages)
+
+
+def _undescribed(resolved: dict[str, ResolvedImage]) -> int:
+    """Distinct images some chunk shows that have no text (decisions 57, 58)."""
+    return len(
+        {r.image_hash for r in resolved.values() if r.kind != "decorative" and not r.replacement}
+    )
 
 
 def _embed_text(heading_path: str, text: str) -> str:

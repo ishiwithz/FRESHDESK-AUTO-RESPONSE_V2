@@ -15,6 +15,7 @@ from guide_ingestor.naming import GuideFile, parse_guide_file
 from guide_ingestor.pdf_parse import ParsedDocument, ParsedPage
 from guide_ingestor.pipeline import GuideBuildError, build_guide, build_guide_version
 from guide_ingestor.sections import count_tokens
+from kb_core.ai import AIFatalError
 from kb_core.config import Settings
 from kb_core.store import NewChunk
 from tests.support.fake_ai import FakeAI
@@ -258,6 +259,67 @@ def test_empty_vision_answer_is_not_cached(db: Conn, tmp_path: Path) -> None:
     again = MessyAI()
     _build(db, tmp_path, MESSY_BODY, ai=again, parser=parser)
     assert [png for png, _ in again.describe_inputs] == [parser.png("HBS-HRM-ABS-UGD.pdf", 3)]
+
+
+class RefusingAI(FakeAI):
+    """The vision API refuses image 1 with `status`; the other images are described."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__()
+        self.status = status
+
+    def describe_image(
+        self, png: bytes, context: str, *, max_output_tokens: int | None = None
+    ) -> str:
+        if png.decode().endswith("-1"):
+            message = f"OpenAI responses (fake) failed with status {self.status}"
+            raise AIFatalError(message, self.status)
+        return super().describe_image(png, context, max_output_tokens=max_output_tokens)
+
+
+REFUSED_BODY = (
+    "## **1 Overview**\n\n"
+    f"{sentences('leave', 3)}\n\n"
+    "1. Click [[IMG:3:1]] to edit the request.\n"
+    "[[IMG:3:2]]\n"
+)
+
+
+def test_refused_image_is_skipped_and_counted(
+    db: Conn, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    guide = _guide(tmp_path, REFUSED_BODY)
+    parser = FakeParser(sizes={1: (24, 24)})
+    with caplog.at_level(logging.WARNING, logger="guide_ingestor.images"):
+        version = build_guide(
+            db, RefusingAI(400), parser, guide, guide.path.read_bytes(), _settings(tmp_path)
+        )
+
+    [chunk] = version.chunks
+    shot = image_hash(parser.png(guide.source_id, 2))
+    refused = image_hash(parser.png(guide.source_id, 1))
+    assert "1. Click to edit the request." in chunk.content.splitlines()
+    assert f"[Screenshot: fake description {shot[:8]}]" in chunk.content
+    assert version.chunk_images == {0: [(shot, 0)]}
+    assert version.undescribed_images == 1
+    row = db.execute("SELECT 1 FROM kb_images WHERE image_hash = %s", (refused,)).fetchone()
+    assert row is None  # nothing cached: a later build asks again
+    [record] = [r for r in caplog.records if r.getMessage() == "image not described"]
+    fields = record.__dict__
+    assert (fields["file"], fields["image_hash"], fields["kind"]) == (
+        "HBS-HRM-ABS-UGD.pdf",
+        refused,
+        "icon",
+    )
+    assert fields["detail"] == "OpenAI responses (fake) failed with status 400"
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_other_fatal_vision_errors_still_fail_the_guide(
+    db: Conn, tmp_path: Path, status: int
+) -> None:
+    with pytest.raises(AIFatalError, match=f"status {status}"):
+        _build(db, tmp_path, REFUSED_BODY, ai=RefusingAI(status), parser=FakeParser())
 
 
 # --- images (R22) -----------------------------------------------------------------------------
