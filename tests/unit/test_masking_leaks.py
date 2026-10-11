@@ -33,8 +33,8 @@ def test_synthetic_leak_corpus(masker: PiiMasker, ticket: dict[str, Any]) -> Non
     out = " ".join(s.mask(part).text for part in ticket["parts"])
     for v in ticket["planted"]:
         assert v.casefold() not in out.casefold(), (ticket["id"], "planted value survived")
-    for v in ticket["keep"]:
-        assert v in out, (ticket["id"], "allow-listed term was masked")
+    for v in ticket["keep"]:  # every occurrence, not just one of them
+        assert out.count(v) == _raw(ticket).count(v), (ticket["id"], v, "allow-listed term masked")
     assert not re.search(r"\d{8,}", out)
 
 
@@ -55,7 +55,7 @@ def test_leak_check_flags_every_planted_value_in_raw_text(
     found = [leak.value.casefold() for leak in s.find_leaks(_raw(ticket))]
     for v in ticket["planted"]:
         needle = v.casefold()
-        assert any(needle in f or f in needle for f in found), (ticket["id"], "not flagged")
+        assert any(needle in f for f in found), (ticket["id"], "not flagged")
 
 
 @pytest.mark.parametrize("ticket", TICKETS, ids=IDS)

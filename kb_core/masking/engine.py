@@ -126,12 +126,17 @@ class Numbering:
             kind = m["kind"]
             self._last[kind] = max(self._last.get(kind, 0), int(m["n"]))
 
-    def placeholder(self, kind: Kind, value: str) -> str:
+    def placeholder(self, kind: Kind, value: str, *, exact: bool = False) -> str:
+        """The placeholder of `value`, new if it has none yet.
+
+        `exact` is for a name word that more than one person has ("Nimal" for "Nimal Perera" and
+        "Nimal Silva"): it never takes a fuller name's placeholder, and no later name takes its.
+        """
         key = _normalise(kind, value)
         known = self._by_key.get((kind, key))
         if known is not None:
             return known
-        words = _words(key) if kind == "PERSON" else frozenset()
+        words = _words(key) if kind == "PERSON" and not exact else frozenset()
         if words:
             for person_words, existing in self._people:
                 if words <= person_words:

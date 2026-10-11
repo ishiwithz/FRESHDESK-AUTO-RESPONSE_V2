@@ -48,11 +48,40 @@ _NOT_NAMES = frozenset(
         "hr",
         "admin",
         "customer",
-        "again",  # "Thanks Again", "Thank You Very Much", "Thanks And Regards"
+        # What follows "Thanks" / "Thank you" in everyday phrases: "Thanks In Advance", "Thank You
+        # For Your Help", "Thanks Again", "Thanks Please find ...".
+        "again",
         "very",
         "much",
         "and",
         "regards",
+        "in",
+        "advance",
+        "for",
+        "you",
+        "your",
+        "the",
+        "a",
+        "help",
+        "update",
+        "reply",
+        "response",
+        "info",
+        "information",
+        "kind",
+        "so",
+        "lot",
+        "please",
+        "on",
+        "to",
+        "from",
+        "with",
+        "of",
+        "it",
+        "this",
+        "that",
+        "my",
+        "our",
     }
 )
 _NOT_NAME_PHRASE = re.compile(r"(?<!\w)to\s+whom\s+it\s+may\s+concern(?!\w)", re.IGNORECASE)
@@ -67,10 +96,11 @@ _UPPER = "[A-ZÀ-ÖØ-Þ]"
 # A capitalised word of two letters or more, with inner ' or - ("D'Silva", "Anne-Marie").
 _WORD = rf"{_UPPER}(?:{_LETTER}|['\u2019-]{_LETTER}){_LETTER}*(?:['\u2019-]{_LETTER}+)*"
 _BLANKS = r"[ \t\u00a0]"
+_NON_BLANK = re.compile(r"[^ \t\u00a0]+")
 _NAME = rf"{_WORD}(?:{_BLANKS}+{_WORD}){{0,2}}"
 
 _GREETING = re.compile(
-    rf"(?<!\w)(?:(?i:hi|hello|dear|thanks|thank{_BLANKS}+you){_BLANKS}+|(?i:attn):{_BLANKS}*)"
+    rf"(?<!\w)(?:(?P<lead>(?i:hi|hello|dear|thanks|thank{_BLANKS}+you)){_BLANKS}+|(?i:attn):{_BLANKS}*)"
     rf"(?P<name>{_NAME})"
 )
 _CLOSING = re.compile(
@@ -118,14 +148,45 @@ def _without_non_names(text: str, spans: Iterable[Span]) -> list[Span]:
     return kept
 
 
+def _is_non_name(token: str) -> bool:
+    words = _WORDS.findall(token.casefold())
+    return bool(words) and all(word in _NOT_NAMES for word in words)
+
+
+def _after_thanks(text: str, span: Span) -> Span | None:
+    """The name after "Thanks" / "Thank you".
+
+    It starts at its first word, so if that word is an everyday one ("In", "For", "Please") there
+    is no name; everyday words at its end ("Kasun Please") are cut off.
+    """
+    words = list(_NON_BLANK.finditer(text, span.start, span.end))
+    last = len(words)
+    while last > 0 and _is_non_name(words[last - 1].group()):
+        last -= 1
+    if last == 0 or _is_non_name(words[0].group()):
+        return None
+    return Span(span.start, words[last - 1].end(), KIND, LAYER)
+
+
+def _greeting_names(text: str) -> Iterable[Span]:
+    for m in _GREETING.finditer(text):
+        span = Span(m.start("name"), m.end("name"), KIND, LAYER)
+        lead = m.group("lead")
+        if lead is not None and lead.casefold().startswith("thank"):
+            thanked = _after_thanks(text, span)
+            if thanked is not None:
+                yield thanked
+        else:
+            yield span
+
+
 def salutations(text: str) -> list[Span]:
     """Names after a greeting or a closing; needs no model."""
     return _without_non_names(
         text,
         (
-            Span(m.start("name"), m.end("name"), KIND, LAYER)
-            for rule in (_GREETING, _CLOSING)
-            for m in rule.finditer(text)
+            *_greeting_names(text),
+            *(Span(m.start("name"), m.end("name"), KIND, LAYER) for m in _CLOSING.finditer(text)),
         ),
     )
 

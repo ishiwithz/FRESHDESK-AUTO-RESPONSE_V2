@@ -20,6 +20,7 @@ type Conn = psycopg.Connection[dict[str, Any]]
 ALLOWLIST_FILE = Path(__file__).parent / "allowlist.txt"
 
 _WORD = re.compile(r"\w+")
+_WORD_START = re.compile(r"(?<!\w)\w+")
 _EDGE_PUNCTUATION = re.compile(r"^\W+|\W+$")
 
 _ROOT_HEADING = "peopleshr"  # first part of every guide heading path; says nothing about a screen
@@ -101,6 +102,41 @@ class Allowlist:
                 if found is not None and found.end() >= span.end:
                     return True
         return False
+
+    def occurrences(self, text: str, span: Span) -> list[tuple[int, int]]:
+        """(start, end) of every term occurrence in `text` that overlaps the span."""
+        if span.end <= span.start or not self._index:
+            return []
+        starts = set(_run_starts_back(text, span.start, self._max_words))
+        starts.update(m.start() for m in _WORD_START.finditer(text, span.start, span.end))
+        found = []
+        for start in starts:
+            word = _WORD.match(text, start)
+            if word is None:
+                continue
+            for term in self._index.get(word.group().casefold(), ()):
+                found_term = self._pattern(term).match(text, start)
+                if found_term is not None and found_term.end() > span.start:
+                    found.append((start, found_term.end()))
+        return found
+
+    def trim(self, text: str, span: Span) -> list[Span]:
+        """The parts of `span` outside the term occurrences that overlap it (blank parts dropped).
+
+        A span with no term in it comes back unchanged.
+        """
+        cuts = sorted(self.occurrences(text, span))
+        if not cuts:
+            return [span]
+        parts = []
+        cursor = span.start
+        for start, end in cuts:
+            if start > cursor:
+                parts.append((cursor, start))
+            cursor = max(cursor, end)
+        if cursor < span.end:
+            parts.append((cursor, span.end))
+        return [Span(a, b, span.kind, span.layer) for a, b in parts if text[a:b].strip()]
 
     def _pattern(self, term: str) -> re.Pattern[str]:
         pattern = self._patterns.get(term)

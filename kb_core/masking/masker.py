@@ -7,10 +7,17 @@ keeps the mapping placeholder -> original in memory only, to unmask a draft loca
 a model's output for leaks. The mapping is never stored, logged or sent; log lines name kinds and
 counts, never values.
 
-The allow-list (module names, guide headings, UI labels) exempts layers 2 to 5. Layer 1 is
+The allow-list (module names, guide headings, UI labels) exempts layers 2 to 5. A name span of
+layer 4 that runs into an allow-listed term is cut back to the words outside it. Layer 1 is
 always masked, with one exception: a one-word known person or company that the allow-list covers
 ("Payroll", "HR") is left alone, or a contact with that name would hide the product term
 everywhere. A multi-word known value is never exempt.
+
+Before the spans are resolved, two rules keep a name from tearing up something bigger, or from
+hiding behind a known name: a known person or company inside a longer span of another kind (an
+e-mail address, a date of birth, an amount) yields to it, so that span is masked whole; and
+overlapping name spans of any layers become their union, so "Nimal Silva" is masked whole when
+only "Nimal" is a known name.
 """
 
 import logging
@@ -28,7 +35,7 @@ from kb_core.config import Settings, get_settings
 from kb_core.masking.allowlist import Allowlist, file_terms, guide_terms
 from kb_core.masking.client_patterns import find as find_client_patterns
 from kb_core.masking.client_patterns import load as load_client_patterns
-from kb_core.masking.engine import PLACEHOLDER_RE, Kind, Numbering, Span, apply, resolve
+from kb_core.masking.engine import PLACEHOLDER_RE, Kind, Numbering, Span, resolve
 from kb_core.masking.known import KnownValues
 from kb_core.masking.known import find as find_known
 from kb_core.masking.names import find as find_names
@@ -41,6 +48,11 @@ type Conn = psycopg.Connection[dict[str, Any]]
 log = logging.getLogger(__name__)
 
 _NAME_KINDS: frozenset[Kind] = frozenset({"PERSON", "COMPANY"})
+_NAME_LAYER = 4
+# Words that may stay in front of or behind a name span once the allow-listed term is cut out of it
+# ("My" in "My Leave Balance").
+_FUNCTION_WORDS = frozenset({"my", "the", "a", "an", "our", "your", "his", "her", "their"})
+_WORD_TOKEN = re.compile(r"\w+")
 
 
 def _key(value: str) -> str:
@@ -63,14 +75,79 @@ def _kinds(spans: Sequence[Span]) -> dict[str, int]:
     return dict(Counter(span.kind for span in spans))
 
 
-def _whole_emails(spans: list[Span]) -> list[Span]:
-    """Drop the names inside an e-mail address, so the address is masked whole, not torn up."""
-    emails = [s for s in spans if s.kind == "EMAIL"]
-    return [
-        s
-        for s in spans
-        if s.kind != "PERSON" or not any(e.start <= s.start and s.end <= e.end for e in emails)
-    ]
+def _yields_to_longer(span: Span, spans: Sequence[Span]) -> bool:
+    """A known person or company lying inside a longer span of another kind."""
+    return (
+        span.layer == 1
+        and span.kind in _NAME_KINDS
+        and any(
+            other.kind != span.kind
+            and other.start <= span.start
+            and span.end <= other.end
+            and other.end - other.start > span.end - span.start
+            for other in spans
+        )
+    )
+
+
+def _without_inner_names(spans: list[Span]) -> list[Span]:
+    """Drop a known name inside a longer span of another kind.
+
+    `resolve` would keep the name (layer 1) and drop the longer span whole, leaving the rest of
+    it, such as the local part of an e-mail address, in clear.
+    """
+    return [span for span in spans if not _yields_to_longer(span, spans)]
+
+
+def _merge_people(spans: list[Span]) -> list[Span]:
+    """Overlapping PERSON spans, of any layers, become one: their union, at the lowest layer."""
+    people = sorted((s for s in spans if s.kind == "PERSON"), key=lambda s: (s.start, s.end))
+    merged: list[Span] = []
+    for span in people:
+        if merged and span.start < merged[-1].end:
+            last = merged[-1]
+            end = max(last.end, span.end)
+            merged[-1] = Span(last.start, end, "PERSON", min(last.layer, span.layer))
+        else:
+            merged.append(span)
+    return [s for s in spans if s.kind != "PERSON"] + merged
+
+
+def _without_function_words(text: str, span: Span) -> Span | None:
+    """`span` without "My", "The", ... at its ends; None if nothing else is left."""
+    words = list(_WORD_TOKEN.finditer(text, span.start, span.end))
+    first, last = 0, len(words)
+    while first < last and words[first].group().casefold() in _FUNCTION_WORDS:
+        first += 1
+    while last > first and words[last - 1].group().casefold() in _FUNCTION_WORDS:
+        last -= 1
+    if first == last:
+        return None
+    return Span(words[first].start(), words[last - 1].end(), span.kind, span.layer)
+
+
+def _replace(text: str, spans: Sequence[Span], placeholders: Sequence[str]) -> str:
+    """`text` with each span (sorted and apart, from `resolve`) swapped for its placeholder."""
+    parts = []
+    cursor = 0
+    for span, placeholder in zip(spans, placeholders, strict=True):
+        parts.append(text[cursor : span.start])
+        parts.append(placeholder)
+        cursor = span.end
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def _name_owners(known: KnownValues | None) -> dict[str, tuple[str, ...]]:
+    """Word -> the known multi-word people that have it (each person once, however spelled)."""
+    owners: dict[str, dict[str, str]] = {}
+    for person in known.people if known else ():
+        words = normalise(person).split()
+        if len(words) > 1:
+            full = " ".join(words)
+            for word in words:
+                owners.setdefault(_bare(word), {}).setdefault(full.casefold(), full)
+    return {word: tuple(people.values()) for word, people in owners.items()}
 
 
 @dataclass(frozen=True)
@@ -99,6 +176,7 @@ class MaskSession:
         self._allowlist = allowlist
         self._client_patterns = tuple(client_patterns)
         self._known = known
+        self._owners = _name_owners(known)
         self._numbering = Numbering()
         # every written form we replaced: (kind, key) -> (form as written, strongest layer)
         self._masked_forms: dict[tuple[Kind, str], tuple[str, int]] = {}
@@ -115,13 +193,13 @@ class MaskSession:
             return issue_masked_text(text)
         self._numbering.reserve(text)  # a "<PERSON_1>" already in the text keeps its meaning
         spans = resolve(self._detect(text, full=True), text)
-        for span in spans:
+        placeholders = []
+        for span in spans:  # in text order, so the numbers follow the text
             form = text[span.start : span.end]
             self._remember(span.kind, form, span.layer)
-            # Numbers in text order; a word of a known name takes the placeholder of the whole name.
-            self._numbering.placeholder(span.kind, self._whole_name(span, form) or form)
+            placeholders.append(self._number(span, form))
         log.debug("text masked", extra={"spans": len(spans), "kinds": _kinds(spans)})
-        return issue_masked_text(apply(text, spans, self._numbering))
+        return issue_masked_text(_replace(text, spans, placeholders))
 
     def unmask(self, text: str) -> str:
         """Put the originals back for the placeholders of this session; others stay as they are."""
@@ -133,10 +211,11 @@ class MaskSession:
 
         Reports every value this session replaced that appears in the text (found directly,
         ignoring case, so a value next to a placeholder cannot hide), and every span layers 1, 2
-        and 5 would mask outside the placeholders. De-duplicated by kind and value, keeping the
-        strongest layer. Everything is reported; a caller that wants to be less strict may treat
-        leaks of layer 4 only (names found by the model or the salutation rule, which can be
-        wrong) as warnings, and the rest as certain.
+        and 5 would mask outside the placeholders; what the allow-list lets masking leave alone
+        is left alone here too. De-duplicated by kind and value, keeping the strongest layer.
+        Everything is reported; a caller that wants to be less strict may treat leaks of layer 4
+        only (names found by the model or the salutation rule, which can be wrong) as warnings,
+        and the rest as certain.
         """
         found: dict[tuple[Kind, str], Leak] = {}
 
@@ -147,7 +226,8 @@ class MaskSession:
 
         for (kind, _), (form, layer) in self._masked_forms.items():
             for match in self._literal(form).finditer(text):
-                add(kind, match.group(), layer)
+                if not self._allow_listed(text, Span(match.start(), match.end(), kind, layer)):
+                    add(kind, match.group(), layer)
         for span in resolve(self._detect(text, full=False), text):
             add(span.kind, text[span.start : span.end], span.layer)
         if found:
@@ -157,17 +237,21 @@ class MaskSession:
             )
         return list(found.values())
 
-    def _whole_name(self, span: Span, form: str) -> str | None:
-        """The known multi-word person that `form` is a word of, if exactly one has that word."""
-        if self._known is None or span.kind != "PERSON" or span.layer != 1:
-            return None
-        word = _bare(normalise(form))
-        owners = {
-            " ".join(person.split())
-            for person in self._known.people
-            if len(person.split()) > 1 and word in {_bare(w) for w in normalise(person).split()}
-        }
-        return owners.pop() if len(owners) == 1 and len(form.split()) == 1 else None
+    def _number(self, span: Span, form: str) -> str:
+        """The placeholder of a span.
+
+        A word of a known name takes the placeholder of the whole name if exactly one known
+        person has that word; if several do, it gets a placeholder of its own.
+        """
+        owners = self._owners_of(span, form)
+        if len(owners) == 1:
+            return self._numbering.placeholder(span.kind, owners[0])
+        return self._numbering.placeholder(span.kind, form, exact=len(owners) > 1)
+
+    def _owners_of(self, span: Span, form: str) -> tuple[str, ...]:
+        if span.kind != "PERSON" or span.layer != 1 or len(form.split()) != 1:
+            return ()
+        return self._owners.get(_bare(normalise(form)), ())
 
     def _remember(self, kind: Kind, form: str, layer: int) -> None:
         key = (kind, _key(form))
@@ -197,10 +281,16 @@ class MaskSession:
             and self._allowlist.covers(text, span)
         )
 
+    def _allow_listed(self, text: str, span: Span) -> bool:
+        """Whether masking would have left this span alone: layer 1 only for a one-word name."""
+        if span.layer == 1:
+            return self._is_product_word(text, span)
+        return self._allowlist.covers(text, span)
+
     def _detect(self, text: str, *, full: bool) -> list[Span]:
         """The spans of layers 1 to 5 (`full`) or of layers 1, 2 and 5 only (the leak check)."""
         spans = self._known_spans(text) + self._pattern_spans(text, full=full)
-        return _whole_emails(spans)
+        return _merge_people(_without_inner_names(spans))
 
     def _pattern_spans(self, text: str, *, full: bool) -> list[Span]:
         """Layers 2 and 5, and 3 and 4 when `full`, minus what the allow-list covers."""
@@ -209,7 +299,22 @@ class MaskSession:
             spans += find_client_patterns(text, self._client_patterns)
             spans += find_names(text)
         spans += CATCH_ALL.find(text)
-        return [span for span in spans if not self._allowlist.covers(text, span)]
+        return [part for span in spans for part in self._left_to_mask(text, span)]
+
+    def _left_to_mask(self, text: str, span: Span) -> list[Span]:
+        """What of a span of layer 2 to 5 the allow-list leaves to mask.
+
+        Nothing if a term covers it. For a name that runs into a term, the words outside the
+        term, without "My", "The", ... at their ends.
+        """
+        if self._allowlist.covers(text, span):
+            return []
+        if span.layer != _NAME_LAYER:
+            return [span]
+        parts = self._allowlist.trim(text, span)
+        if parts == [span]:
+            return parts
+        return [kept for part in parts if (kept := _without_function_words(text, part)) is not None]
 
 
 class PiiMasker:

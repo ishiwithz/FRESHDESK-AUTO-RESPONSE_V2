@@ -192,3 +192,40 @@ def test_chunk_terms_keep_six_word_bold_runs_and_drop_longer_ones() -> None:
 def test_chunk_terms_drop_terms_a_span_could_hide_inside() -> None:
     content = "**ID** **A4** **2026** **8.1** **--** **Pay**"
     assert chunk_terms("PeoplesHR > 8.1 > 12 Payroll", content) == ["Payroll", "Pay"]
+
+
+def _trim(al: Allowlist, text: str, start: int, end: int) -> list[str]:
+    return [text[s.start : s.end] for s in al.trim(text, Span(start, end, "PERSON", 4))]
+
+
+def test_trim_leaves_a_span_without_a_term_alone() -> None:
+    al = Allowlist.from_terms(["Leave Balance"])
+    assert _trim(al, "Kasun Perera wrote", 0, 12) == ["Kasun Perera"]
+    assert al.trim("Kasun", Span(0, 5, "PERSON", 4)) == [Span(0, 5, "PERSON", 4)]
+
+
+def test_trim_cuts_the_term_out_of_a_span() -> None:
+    al = Allowlist.from_terms(["Leave Balance"])
+    text = "My Leave Balance shows zero; Kasun Leave Balance Perera"
+    assert _trim(al, text, 0, 16) == ["My "]
+    assert _trim(al, text, 29, 55) == ["Kasun ", " Perera"]
+    assert _trim(al, text, 3, 16) == []  # the whole span is the term
+
+
+def test_trim_sees_a_term_that_starts_before_or_ends_after_the_span() -> None:
+    al = Allowlist.from_terms(["Grace Period Rules"])
+    text = "Read Grace Period Rules now"
+    assert _trim(al, text, 5, 24) == []  # inside the term occurrence
+    text = "Kasun Grace Period Rules"
+    assert _trim(al, text, 0, 17) == ["Kasun "]  # the span ends inside the term
+
+
+def test_trim_keeps_the_kind_and_layer() -> None:
+    al = Allowlist.from_terms(["Leave Balance"])
+    assert al.trim("Kasun Leave Balance", Span(0, 19, "PERSON", 4)) == [Span(0, 6, "PERSON", 4)]
+
+
+def test_an_empty_allowlist_trims_nothing() -> None:
+    assert Allowlist.from_terms([]).trim("Kasun", Span(0, 5, "PERSON", 4)) == [
+        Span(0, 5, "PERSON", 4)
+    ]

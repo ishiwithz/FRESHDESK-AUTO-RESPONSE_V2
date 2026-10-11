@@ -13,6 +13,7 @@ import pytest
 from kb_core.config import Settings
 from kb_core.masking import Leak, MaskedText, Masker, MaskSession, PiiMasker, get_masker
 from kb_core.masking.allowlist import Allowlist
+from kb_core.masking.engine import Span
 from kb_core.masking.known import KnownValues
 from kb_core.masking.masker import clear_masker_cache
 
@@ -230,16 +231,16 @@ def test_a_presidio_only_original_repeated_in_the_output_reports_layer_four(
     masker: PiiMasker,
 ) -> None:
     s = masker.session()
-    text = "I spoke to Anura Dissanayake and Lakmini Herath yesterday about the cut-off."
-    assert "Anura" not in s.mask(text).text
-    leaks = s.find_leaks("Please ask Anura Dissanayake to confirm.")
+    text = "I spoke to Chaminda Abeywardena and Lakmini Herath yesterday about the cut-off."
+    assert "Chaminda" not in s.mask(text).text
+    leaks = s.find_leaks("Please ask Chaminda Abeywardena to confirm.")
     assert _layers(leaks) == {("PERSON", 4)}
 
 
 def test_a_value_masked_by_a_stronger_layer_reports_that_layer(masker: PiiMasker) -> None:
-    s = masker.session(KnownValues(people=("Anura Dissanayake",)))
-    s.mask("Anura Dissanayake spoke to Lakmini Herath. Hi Lakmini, thanks")
-    leaks = s.find_leaks("Anura Dissanayake, Lakmini and a@b.com")
+    s = masker.session(KnownValues(people=("Chaminda Abeywardena",)))
+    s.mask("Chaminda Abeywardena spoke to Lakmini Herath. Hi Lakmini, thanks")
+    leaks = s.find_leaks("Chaminda Abeywardena, Lakmini and a@b.com")
     assert _layers(leaks) == {("PERSON", 1), ("PERSON", 4), ("EMAIL", 2)}
 
 
@@ -320,10 +321,10 @@ def test_get_masker_without_a_patterns_file_masks_without_client_patterns() -> N
 
 def test_a_word_of_a_known_name_takes_the_whole_names_placeholder_in_any_order() -> None:
     masker = PiiMasker(Allowlist.from_terms([]))
-    s = masker.session(KnownValues(people=("Nimal Perera", "Anura Dissanayake")))
-    out = s.mask("Hi Nimal, ask Anura. Nimal Perera wrote").text
+    s = masker.session(KnownValues(people=("Nimal Perera", "Chaminda Abeywardena")))
+    out = s.mask("Hi Nimal, ask Chaminda. Nimal Perera wrote").text
     assert out == "Hi <PERSON_1>, ask <PERSON_2>. <PERSON_1> wrote"
-    assert dict(s.mapping) == {"<PERSON_1>": "Nimal Perera", "<PERSON_2>": "Anura Dissanayake"}
+    assert dict(s.mapping) == {"<PERSON_1>": "Nimal Perera", "<PERSON_2>": "Chaminda Abeywardena"}
 
 
 def test_a_word_two_known_names_share_keeps_its_own_placeholder() -> None:
@@ -332,3 +333,144 @@ def test_a_word_two_known_names_share_keeps_its_own_placeholder() -> None:
     out = s.mask("Hi Nimal, Nimal Silva wrote").text
     assert out == "Hi <PERSON_1>, <PERSON_2> wrote"
     assert s.mapping["<PERSON_1>"] == "Nimal"  # never guessed to be the wrong Nimal
+
+
+# a known name must not tear up a larger detection of another kind (review C1)
+
+
+def test_a_known_company_in_an_email_domain_leaves_the_address_whole() -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(companies=("Acmelanka",)))
+    out = s.mask("Contact kasun.perera@acmelanka.example or Acmelanka").text
+    assert out == "Contact <EMAIL_1> or <COMPANY_1>"
+
+
+def test_a_company_alias_in_an_email_domain_leaves_the_address_whole() -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(companies=("Zephyrix Pvt Ltd",)))
+    assert (
+        s.mask("Mail dilini@zephyrix.example, Zephyrix Pvt Ltd").text
+        == "Mail <EMAIL_1>, <COMPANY_1>"
+    )
+
+
+def test_a_month_name_in_a_known_person_leaves_the_date_of_birth_whole() -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("June Reyes",)))
+    out = s.mask("My DOB: 5 June 1990, ask June Reyes").text
+    assert "1990" not in out and "June" not in out and "5 " not in out
+    assert "<DOB_1>" in out and "<PERSON_1>" in out
+
+
+def test_a_name_inside_an_amount_leaves_the_amount_whole() -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("Basic Perera",)))
+    out = s.mask("Basic of 85,000 was paid to Basic Perera").text
+    assert "85,000" not in out and "<AMOUNT_1>" in out and "<PERSON_1>" in out
+
+
+# overlapping names from different layers become one (review C2)
+
+
+@pytest.mark.parametrize(
+    ("known", "text", "leaked"),
+    [
+        (("Nimal Perera",), "My colleague Nimal Silva from payroll agrees", "Silva"),
+        (("Nimal Perera",), "Please ask Yasiru Perera to confirm", "Yasiru"),
+        (("Nimal Perera",), "Nimal Perera Silva will call tomorrow", "Silva"),
+        (("Nimal",), "Regards,\nNimal Perera", "Perera"),
+    ],
+)
+def test_a_longer_name_around_a_known_name_is_masked_whole(
+    masker: PiiMasker, known: tuple[str, ...], text: str, leaked: str
+) -> None:
+    out = masker.session(KnownValues(people=known)).mask(text).text
+    assert leaked not in out and "<PERSON_" in out
+
+
+def test_overlapping_names_of_two_layers_are_merged_into_their_union(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "Please ask Yasiru Perera to confirm"
+    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(11, 24, "PERSON", 4)])
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("Nimal Perera",)))
+    assert s.mask(text).text == "Please ask <PERSON_1> to confirm"
+    assert s.mapping == {"<PERSON_1>": "Yasiru Perera"}
+    assert _layers(s.find_leaks("Yasiru Perera")) == {("PERSON", 1)}
+
+
+def test_names_that_only_touch_are_not_merged(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(6, 12, "PERSON", 4)])
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("Nimal",)))
+    assert s.mask("Nimal Perera").text == "<PERSON_1> <PERSON_2>"
+
+
+# a word two known names share has its own placeholder, in either order (review I1)
+
+
+@pytest.mark.parametrize(
+    ("text", "masked", "bare"),
+    [
+        ("Hi Nimal, Nimal Silva wrote", "Hi <PERSON_1>, <PERSON_2> wrote", "<PERSON_1>"),
+        (
+            "Nimal Silva wrote. Hi Nimal, thanks",
+            "<PERSON_1> wrote. Hi <PERSON_2>, thanks",
+            "<PERSON_2>",
+        ),
+        (
+            "Nimal Perera wrote. Hi Nimal, ask Nimal Silva",
+            "<PERSON_1> wrote. Hi <PERSON_2>, ask <PERSON_3>",
+            "<PERSON_2>",
+        ),
+    ],
+)
+def test_a_shared_word_never_unmasks_to_a_full_name(text: str, masked: str, bare: str) -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(
+        KnownValues(people=("Nimal Perera", "Nimal Silva"))
+    )
+    assert s.mask(text).text == masked
+    assert s.unmask(bare) == "Nimal"
+
+
+# a name span that runs into an allow-listed term is cut back (review)
+
+
+def test_a_name_span_that_is_only_function_words_and_a_term_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(0, 16, "PERSON", 4)])
+    masker = PiiMasker(Allowlist.from_terms(["Leave Balance"]))
+    assert masker.mask("My Leave Balance shows zero").text == "My Leave Balance shows zero"
+
+
+def test_a_name_span_keeps_the_words_outside_the_allow_listed_term(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    masker = PiiMasker(Allowlist.from_terms(["Leave Balance"]))
+    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(0, 26, "PERSON", 4)])
+    assert masker.mask("Kasun Perera Leave Balance").text == "<PERSON_1> Leave Balance"
+    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(0, 30, "PERSON", 4)])
+    assert masker.mask("Our Leave Balance Kasun Perera").text == "Our Leave Balance <PERSON_1>"
+
+
+def test_a_real_model_span_through_a_term_is_cut_back(masker: PiiMasker) -> None:
+    text = "My Leave Balance shows zero after the Grace Period ended."
+    assert masker.mask(text).text == text
+
+
+# the leak check follows the allow-list like the masking does
+
+
+def test_find_leaks_ignores_a_form_inside_an_allow_listed_term() -> None:
+    masker = PiiMasker(Allowlist.from_terms(["Grace Period"]))
+    known = masker.session(KnownValues(people=("Grace Perera",)))
+    known.mask("Hi Grace")
+    assert known.find_leaks("the Grace Period is over") == []
+    assert [leak.kind for leak in known.find_leaks("ask Grace")] == ["PERSON"]
+    named = masker.session()
+    named.mask("Hi Grace, bye")  # a name found by the salutation rule: layer 4
+    assert named.find_leaks("the Grace Period is over") == []
+    assert _layers(named.find_leaks("ask Grace")) == {("PERSON", 4)}
+
+
+def test_find_leaks_still_reports_a_multi_word_known_form_inside_a_term() -> None:
+    masker = PiiMasker(Allowlist.from_terms(["Grace Period"]))
+    s = masker.session(KnownValues(people=("Grace Period",)))
+    s.mask("Ask Grace Period")
+    assert [leak.kind for leak in s.find_leaks("the Grace Period is over")] == ["PERSON"]

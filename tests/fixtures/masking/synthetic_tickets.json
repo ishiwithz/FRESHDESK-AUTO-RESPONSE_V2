@@ -13,13 +13,17 @@
         "Leave Balance not showing for Nimal Perera",
         "Hi Support,\n\nMy Leave Balance shows zero after the Grace Period ended. My Employee No: 4521 and my NIC is 123456789V. Please call me on 077-123 4567 or write to nimal.perera@example.com.\n\nRegards,\nNimal Perera",
         "Hi Nimal,\n\nI checked the Leave Balance for Lakeview Apparel Pvt Ltd in PeoplesHR and the Grace Period closed on the last day of the month. Could you confirm the DOB: 12/05/1990 on your record?\n\nThanks,\nSanduni Weerasinghe",
-        "Thank you Sanduni. Yes, the DOB: 12/05/1990 is correct. My manager Kamal Jayasuriya approved the carry forward last week."
+        "Thank you Sanduni. Yes, the DOB: 12/05/1990 is correct. My manager Kamal Jayasuriya approved the carry forward last week. My colleague Nimal Silva from payroll agrees, Yasiru Perera will confirm, and Nimal Perera Silva from head office will call."
       ],
       "planted": [
         "Nimal Perera",
         "Sanduni Weerasinghe",
         "Sanduni",
         "Kamal Jayasuriya",
+        "Nimal Silva",
+        "Yasiru Perera",
+        "Yasiru",
+        "Silva",
         "Lakeview Apparel Pvt Ltd",
         "nimal.perera@example.com",
         "077-123 4567",
@@ -94,12 +98,12 @@
         "people": ["Ahmad bin Hassan", "Gayan Mendis"],
         "emails": ["ahmad.hassan@example.com"],
         "phones": ["+6737123456"],
-        "companies": ["Kampong Ayer Trading"]
+        "companies": ["Kampong Ayer Trading", "Teaberry Pvt Ltd"]
       },
       "parts": [
         "Claim approval stuck at manager",
         "Dear Support,\n\nMy medical claim is stuck at the manager step. My IC is 01-234567 and my number is +673 712 3456. The claim is B$ 2,500 and was filed by Ahmad bin Hassan.",
-        "Hello Ahmad,\n\nI see the claim for Kampong Ayer Trading is waiting for Hafiz Ismail, your line manager. I have sent him a reminder. Your Employee No: 4521 is linked correctly.\n\nRegards,\nGayan Mendis",
+        "Hello Ahmad,\n\nI see the claim for Kampong Ayer Trading is waiting for Hafiz Ismail, your line manager. I have sent him a reminder. Your Employee No: 4521 is linked correctly. Please copy dilini.fonseka@teaberry.example and the Teaberry support desk on the next mail.\n\nRegards,\nGayan Mendis",
         "Noted. Please remind Hafiz Ismail again, the EPF 12345 deduction is due this week. I will reply in Freshdesk when it is approved."
       ],
       "planted": [
@@ -107,6 +111,8 @@
         "Gayan Mendis",
         "Hafiz Ismail",
         "Kampong Ayer Trading",
+        "dilini.fonseka@teaberry.example",
+        "Teaberry",
         "01-234567",
         "+673 712 3456",
         "B$ 2,500",
@@ -127,13 +133,13 @@
       "parts": [
         "NPWP report empty for Budi Santoso",
         "Hi team,\n\nThe tax report for Budi Santoso at Nusantara Kopi PT is empty. His NPWP is 12.345.678.9-012.345 and his phone is +62 812-3456-7890. The allowance is Rp 5.000.000 per month.",
-        "Dear Budi,\n\nThe report needs the tax profile to be saved first in HRM. We have asked Dewi Lestari from payroll to check IDR 5,000,000 against the grade table. The employee ID 98765 is correct.\n\nThanks,\nChathuri Fonseka",
+        "Dear Budi,\n\nThe report needs the tax profile to be saved first in HRM. We have asked Sari Wulandari from payroll to check IDR 5,000,000 against the grade table. The employee ID 98765 is correct.\n\nThanks,\nChathuri Fonseka",
         "Thanks. You can email budi.santoso@example.co.id if you need anything else."
       ],
       "planted": [
         "Budi Santoso",
         "Chathuri Fonseka",
-        "Dewi Lestari",
+        "Sari Wulandari",
         "Nusantara Kopi PT",
         "12.345.678.9-012.345",
         "+62 812-3456-7890",
@@ -180,18 +186,18 @@
         "people": ["Chamara Gunasekara", "Thilini Ratnayake"],
         "emails": ["chamara.g@example.lk"],
         "phones": ["0112345678"],
-        "companies": ["Serendib Spice Exports"]
+        "companies": ["Zephyrix Spice Exports"]
       },
       "parts": [
         "Salary revision shows different currencies",
-        "Hi,\n\nChamara Gunasekara of Serendib Spice Exports has a revision of LKR 125,000.00 in the system but the letter says Rs. 85,000. The overseas allowance is USD 1,200.50 and the transport claim was $1,200. Call the office on 0112 345 678.",
+        "Hi,\n\nChamara Gunasekara of Zephyrix Spice Exports has a revision of LKR 125,000.00 in the system but the letter says Rs. 85,000. The overseas allowance is USD 1,200.50 and the transport claim was $1,200. Call the office on 0112 345 678.",
         "Hello Chamara,\n\nThe revision effective date in PeoplesHR is correct, but the second amount Rs 1,500 for the meal allowance was entered twice. Employee numbers 204500 to 204560 got the same revision.\n\nRegards,\nThilini Ratnayake",
         "Thanks Thilini. The first figure is the correct one, I will mail chamara.g@example.lk the corrected letter."
       ],
       "planted": [
         "Chamara Gunasekara",
         "Thilini Ratnayake",
-        "Serendib Spice Exports",
+        "Zephyrix Spice Exports",
         "LKR 125,000.00",
         "125,000.00",
         "Rs. 85,000",
@@ -211,7 +217,7 @@
     {
       "id": "T08-birth-dates-and-numbers",
       "known": {
-        "people": ["Pradeep Wijesinghe", "Anoma Kulatunga"],
+        "people": ["Pradeep Wijesinghe", "Anoma Kulatunga", "June Reyes"],
         "emails": ["pradeep.w@example.lk"],
         "phones": ["+94702223344"],
         "companies": ["Ceylon Brick Works"]
@@ -220,12 +226,14 @@
         "Wrong date of birth on the profile",
         "Hello,\n\nPradeep Wijesinghe at Ceylon Brick Works has the wrong birthday on his profile. He was born on 12 May 1990, not in 1999. His NIC is 987654321x and his salary is 125000. His number is Emp **204560**.",
         "Dear Pradeep,\n\nI updated the date of birth 1990-05-12 on the profile and the HBS team will confirm it. The payroll reference 123456789012 and the bank reference 9876543210123456 were not changed.\n\nThanks,\nAnoma Kulatunga",
-        "Great. My colleague Nadeesha Peiris asked the same question: Birthday: May 12, 1990 is also wrong on her page. Mail me at pradeep.w@example.lk."
+        "Great. My colleague Nadeesha Peiris asked the same question: Birthday: May 12, 1990 is also wrong on her page. Mail me at pradeep.w@example.lk. June Reyes in HR confirmed her DOB: 5 June 1990 as well."
       ],
       "planted": [
         "Pradeep Wijesinghe",
         "Anoma Kulatunga",
         "Nadeesha Peiris",
+        "June Reyes",
+        "5 June 1990",
         "Ceylon Brick Works",
         "12 May 1990",
         "987654321x",
@@ -300,12 +308,12 @@
       },
       "parts": [
         "Payroll cut-off question",
-        "I spoke to Anura Dissanayake and Lakmini Herath in the payroll team yesterday, and they said the cut-off for Orchid Garments is the 20th. Is that right? Sepali Jayawardena.",
+        "I spoke to Chaminda Abeywardena and Lakmini Herath in the payroll team yesterday, and they said the cut-off for Orchid Garments is the 20th. Is that right? Sepali Jayawardena.",
         "The cut-off date is configurable in PeoplesHR. Mahesh Gamage from our consulting team can change it for you if Mr Rohan Silva agrees.",
         "Rohan Silva agreed yesterday. Please go ahead, the Grace Period stays as it is."
       ],
       "planted": [
-        "Anura Dissanayake",
+        "Chaminda Abeywardena",
         "Lakmini Herath",
         "Sepali Jayawardena",
         "Mahesh Gamage",
@@ -317,7 +325,7 @@
     {
       "id": "T12-product-terms-only",
       "known": {
-        "people": ["Iresha Samarasinghe", "Vimal Cooray"],
+        "people": ["Iresha Samarasinghe", "Vimal Cooray", "Iresha Cooray"],
         "emails": ["iresha.s@example.org"],
         "phones": ["+94112223344"],
         "companies": ["Blue Lagoon Hotels"]
@@ -326,12 +334,15 @@
         "Cost Centre report shows zero in SSHR",
         "Hi Vimal,\n\nThe Cost Centre report in SSHR shows zero for Blue Lagoon Hotels. The Leave Balance column is empty as well. My employee ID is 98765. Mail iresha.s@example.org when it is fixed.\n\nRegards,\nIresha Samarasinghe",
         "Hi Iresha,\n\nThe report only reads active positions. In HRM the Cost Centre has to be linked to a position first, and the Grace Period does not change that. The same applies to Employee numbers 301120, 301121 and 301122. I will raise it with the HBS team.\n\nThanks,\nVimal Cooray",
-        "Understood. Please also open a Freshdesk follow-up so my manager Tharaka Weeratunga can see the answer."
+        "Understood. Please also open a Freshdesk follow-up so my manager Tharaka Weeratunga can see the answer. Iresha Cooray in finance saw the same error. Hi Iresha, the Cooray report is next."
       ],
       "planted": [
         "Iresha Samarasinghe",
         "Vimal Cooray",
         "Tharaka Weeratunga",
+        "Iresha Cooray",
+        "Iresha",
+        "Cooray",
         "Blue Lagoon Hotels",
         "98765",
         "301120",

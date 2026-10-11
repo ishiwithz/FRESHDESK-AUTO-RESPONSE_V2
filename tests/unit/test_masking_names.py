@@ -91,6 +91,8 @@ def test_empty_text_has_no_names() -> None:
         ("THANKS Kasun", "Kasun"),
         ("Thank\u00a0you\u00a0Kasun", "Kasun"),
         ("Hello All, it works. Thanks Ishara, bye", "Ishara"),
+        ("Thanks Kasun Please find attached", "Kasun"),
+        ("Thank you Dilani Fernando For the help", "Dilani Fernando"),
     ],
 )
 def test_greeting_names(text: str, name: str) -> None:
@@ -191,6 +193,14 @@ NOT_PEOPLE = [
     "Thank You Very Much.",
     "Thanks And Regards,",
     "Thank you Support for the quick reply",
+    "Thanks In Advance",
+    "Thanks For the update",
+    "Thank You For Your Help",
+    "Thanks Please find attached the report",
+    "Thanks A lot",
+    "Thank You So Much",
+    "Thanks For Your Reply",
+    "Thank you Kind regards",
 ]
 
 

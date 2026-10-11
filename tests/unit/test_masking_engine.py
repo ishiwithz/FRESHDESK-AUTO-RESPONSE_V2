@@ -309,3 +309,19 @@ def test_apply_refuses_empty_spans() -> None:
 def test_apply_refuses_spans_outside_the_text() -> None:
     with pytest.raises(ValueError, match="outside"):
         apply("short", [Span(2, 9, "PERSON", 4)], Numbering())
+
+
+def test_an_exact_person_never_reuses_a_fuller_name_and_is_not_reused_by_parts() -> None:
+    n = Numbering()
+    assert n.placeholder("PERSON", "Nimal Silva") == "<PERSON_1>"
+    assert n.placeholder("PERSON", "Nimal", exact=True) == "<PERSON_2>"  # not <PERSON_1>
+    assert n.placeholder("PERSON", "nimal") == "<PERSON_2>"  # the same word again: same number
+    assert n.placeholder("PERSON", "Silva") == "<PERSON_1>"  # parts still find the fuller name
+    assert n.mapping["<PERSON_2>"] == "Nimal"
+
+
+def test_an_exact_person_is_not_a_part_of_a_later_fuller_name() -> None:
+    n = Numbering()
+    assert n.placeholder("PERSON", "Nimal", exact=True) == "<PERSON_1>"
+    assert n.placeholder("PERSON", "Nimal Silva") == "<PERSON_2>"
+    assert n.placeholder("PERSON", "Silva") == "<PERSON_2>"
