@@ -1,0 +1,15 @@
+# Terms the masker must never replace with a placeholder: product names, module names,
+# screen names and field labels that look like names or numbers to the detectors.
+#
+# One term per line. Blank lines and lines starting with # are ignored.
+# Matching ignores case and extra spaces, and a term only counts as a whole word or phrase.
+# Terms from the user guides (headings, bold UI terms) are added automatically; add here
+# only what the guides do not already contain.
+#
+# This file is plain product vocabulary. Never add real people, companies or ticket text.
+PeoplesHR
+HRM
+HBS
+Freshdesk
+ESS
+SSHR
