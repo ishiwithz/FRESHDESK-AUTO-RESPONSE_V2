@@ -26,6 +26,22 @@ def _refuse(*args: object, **kwargs: object) -> Any:
     raise AssertionError("must not be called")
 
 
+class Connections:
+    """`connect` for the CLI: records the DSN and `autocommit` of each call, returns `conn`.
+
+    Services must connect with `autocommit=True` (decision 23): without it `publish_version`'s
+    transaction is a savepoint that closing the connection rolls back with the whole load.
+    """
+
+    def __init__(self, conn: Any) -> None:
+        self.conn = conn
+        self.calls: list[tuple[str, bool]] = []
+
+    def __call__(self, dsn: str, *, autocommit: bool = False) -> Any:
+        self.calls.append((dsn, autocommit))
+        return self.conn
+
+
 @pytest.fixture
 def settings(tmp_path: Path, clean_env: None) -> Settings:
     (tmp_path / "guides").mkdir()
@@ -93,7 +109,8 @@ def test_scan_prints_the_summary(
     wired: Settings, monkeypatch: pytest.MonkeyPatch, failed: int, exit_code: int
 ) -> None:
     conn = Mock()
-    monkeypatch.setattr(cli, "connect", lambda dsn, autocommit: conn)
+    connections = Connections(conn)
+    monkeypatch.setattr(cli, "connect", connections)
     calls: list[tuple[Any, ...]] = []
 
     def fake_scan(*args: Any) -> ScanSummary:
@@ -113,11 +130,12 @@ def test_scan_prints_the_summary(
     )
     [(used_conn, used_settings, ai, _parser)] = calls
     assert used_conn is conn and used_settings is wired and isinstance(ai, FakeAI)
+    assert connections.calls == [("postgresql://unused", True)]
     conn.close.assert_called_once_with()
 
 
 def test_scan_reports_duplicate_guides(wired: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "connect", lambda dsn, autocommit: Mock())
+    monkeypatch.setattr(cli, "connect", Connections(Mock()))
 
     def duplicate(*args: Any) -> ScanSummary:
         raise DuplicateGuideError("two guides share the file name 'X.pdf': A/X.pdf and B/X.pdf")
@@ -152,7 +170,8 @@ def test_search_prints_results_and_passes_its_arguments(
     wired: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     conn = Mock()
-    monkeypatch.setattr(cli, "connect", lambda dsn, autocommit: conn)
+    connections = Connections(conn)
+    monkeypatch.setattr(cli, "connect", connections)
     calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
     def fake_search(*args: Any, **kwargs: Any) -> SearchResult:
@@ -171,11 +190,12 @@ def test_search_prints_results_and_passes_its_arguments(
     assert args == ("leave balance", 42, "abs")
     assert kwargs["conn"] is conn and kwargs["settings"] is wired
     assert isinstance(kwargs["ai"], FakeAI)
+    assert connections.calls == [("postgresql://unused", True)]
     conn.close.assert_called_once_with()
 
 
 def test_search_explains_the_masking_gate(wired: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(cli, "connect", lambda dsn, autocommit: Mock())
+    monkeypatch.setattr(cli, "connect", Connections(Mock()))
 
     def gated(*args: Any, **kwargs: Any) -> SearchResult:
         raise MaskingUnavailableError("masking not built")
