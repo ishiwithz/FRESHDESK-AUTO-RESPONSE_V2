@@ -1,10 +1,14 @@
 """Layer 4: people's names.
 
-Two detectors feed this layer:
+Three detectors feed this layer:
 * Presidio with the spaCy `en_core_web_lg` model finds names in running text;
 * a salutation rule finds the names a language model often misses: one to three capitalised words
   straight after "Hi", "Hello", "Dear", "Thanks", "Thank you" or "Attn:", or on the line after a
-  closing such as "Regards," or "Thanks,".
+  closing such as "Regards," or "Thanks,";
+* a backstop takes a run of one to three capitalised words that the model's own vocabulary has
+  never seen ("Thusitha Hettiarachchi"): Presidio misses a third of such names in running text,
+  and a capitalised word without a vector is almost never an English word. All-capital words
+  (OTP), words with digits, single letters and the words below are not taken.
 
 Words that follow a greeting but are not people ("Team", "Sir", "All", ...) and "To whom it may
 concern" are never reported, whichever detector finds them. Both detectors only produce `Span`s.
@@ -17,7 +21,7 @@ import logging
 import re
 from collections.abc import Iterable
 from functools import cache
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kb_core.masking.engine import Kind, Span
 from kb_core.masking.types import MaskingUnavailableError
@@ -98,6 +102,11 @@ _WORD = rf"{_UPPER}(?:{_LETTER}|['\u2019-]{_LETTER}){_LETTER}*(?:['\u2019-]{_LET
 _BLANKS = r"[ \t\u00a0]"
 _NON_BLANK = re.compile(r"[^ \t\u00a0]+")
 _NAME = rf"{_WORD}(?:{_BLANKS}+{_WORD}){{0,2}}"
+
+_CAPITALISED = re.compile(rf"(?<!\w)(?P<word>{_WORD})(?!\w)")
+_POSSESSIVE = re.compile(r"['\u2019][sS]$")
+_GAP = re.compile(rf"{_BLANKS}+")
+_RUN = 3  # most words in one backstop span
 
 _GREETING = re.compile(
     rf"(?<!\w)(?:(?P<lead>(?i:hi|hello|dear|thanks|thank{_BLANKS}+you)){_BLANKS}+|(?i:attn):{_BLANKS}*)"
@@ -191,6 +200,55 @@ def salutations(text: str) -> list[Span]:
     )
 
 
+@cache
+def _has_vector(part: str) -> bool:
+    nlp_engine: Any = analyzer().nlp_engine  # Presidio's spaCy engine; no second model is loaded
+    return bool(nlp_engine.nlp[_LANGUAGE].vocab.has_vector(part))
+
+
+def is_unknown_word(word: str) -> bool:
+    """Whether the model's vocabulary has no vector for the word (as written; every part of a
+    hyphenated or apostrophe word of two letters or more)."""
+    parts = [part for part in _WORDS.findall(word) if len(part) > 1]
+    return bool(parts) and not any(_has_vector(part) for part in parts)
+
+
+def _backstop_word(word: str) -> bool:
+    return not word.isupper() and not _is_non_name(word) and is_unknown_word(word)
+
+
+def unknown_words(text: str) -> list[Span]:
+    """The backstop: runs of one to three capitalised words that the model does not know.
+
+    Words must stand next to each other on one line; a known word, a comma or a possessive "'s"
+    ends a run. A longer run is cut into spans of three.
+    """
+    spans: list[Span] = []
+    run: list[tuple[int, int]] = []
+
+    def flush() -> None:
+        for i in range(0, len(run), _RUN):
+            group = run[i : i + _RUN]
+            spans.append(Span(group[0][0], group[-1][1], KIND, LAYER))
+        run.clear()
+
+    for m in _CAPITALISED.finditer(text):
+        start, end, word = m.start("word"), m.end("word"), m.group("word")
+        possessive = _POSSESSIVE.search(word)
+        if possessive:
+            end, word = start + possessive.start(), word[: possessive.start()]
+        if not _backstop_word(word):
+            flush()
+            continue
+        if run and not _GAP.fullmatch(text, run[-1][1], start):
+            flush()
+        run.append((start, end))
+        if possessive:
+            flush()
+    flush()
+    return _without_non_names(text, spans)
+
+
 def _model_names(text: str) -> list[Span]:
     results = analyzer().analyze(
         text=text, language=_LANGUAGE, entities=["PERSON"], score_threshold=MIN_SCORE
@@ -199,8 +257,14 @@ def _model_names(text: str) -> list[Span]:
 
 
 def find(text: str) -> list[Span]:
-    """Layer-4 PERSON spans in text order; a name both detectors find is one span."""
+    """Layer-4 PERSON spans in text order; a name two detectors find is one span."""
     if not text.strip():
         return []
-    spans = set(_model_names(text)) | set(salutations(text))
-    return sorted(spans, key=lambda s: (s.start, s.end))
+    spans = set(_model_names(text)) | set(salutations(text)) | set(unknown_words(text))
+    merged: list[Span] = []
+    for span in sorted(spans, key=lambda s: (s.start, s.end)):
+        if merged and span.start < merged[-1].end:  # the same name seen by two detectors
+            merged[-1] = Span(merged[-1].start, max(merged[-1].end, span.end), KIND, LAYER)
+        else:
+            merged.append(span)
+    return merged

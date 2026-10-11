@@ -249,6 +249,9 @@ def model_says(monkeypatch: pytest.MonkeyPatch, *ranges: tuple[int, int]) -> Non
             return [Hit(*r) for r in ranges]
 
     monkeypatch.setattr(names, "analyzer", lambda: FakeAnalyzer())
+    monkeypatch.setattr(
+        names, "unknown_words", lambda text: []
+    )  # the backstop needs the real model
 
 
 def test_a_model_span_of_only_stop_words_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -315,3 +318,9 @@ def test_finding_names_logs_nothing(caplog: pytest.LogCaptureFixture) -> None:
     assert "Dilani" not in caplog.text
     assert "Santos" not in caplog.text
     assert [r for r in caplog.records if r.name.startswith("presidio")] == []
+
+
+def test_names_two_detectors_see_differently_become_one_span() -> None:
+    # The salutation rule takes "Dilani Fernando"; the backstop takes "Dilani" alone.
+    assert names.find("Dear Dilani Fernando,") == [Span(5, 20, "PERSON", 4)]
+    assert names.find("Hello Thusitha Hettiarachchi\nThanks") == [Span(6, 28, "PERSON", 4)]

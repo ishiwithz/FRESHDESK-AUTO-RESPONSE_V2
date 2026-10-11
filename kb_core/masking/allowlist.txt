@@ -13,3 +13,27 @@ HBS
 Freshdesk
 ESS
 SSHR
+#
+# Generic product and HR vocabulary the language model has no vector for. The name backstop
+# (kb_core/masking/names.py) takes a capitalised word like these for a person otherwise.
+Poya
+Timesheet
+Timesheets
+Payslip
+Payslips
+Onboarding
+Offboarding
+Approver
+Approvers
+Reportee
+Reportees
+Encashment
+Encashments
+Regularisation
+Regularization
+Webhook
+Webhooks
+Geofence
+Geofencing
+Rostering
+Clawback
