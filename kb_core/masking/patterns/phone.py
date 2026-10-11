@@ -21,13 +21,13 @@ KIND: Kind = "PHONE"
 LAYER = 2
 VERIFIED = False
 
-_SEP = r"(?:[ .-]|(?<=\)))"
+_SEP = r"(?:[ ]{1,2}|[.-]|(?<=\)))"  # two spaces: an invisible mark next to a space
 _PHONE = re.compile(
     rf"""
     (?<![\w+])(?<!\d[.-])                        # not inside a token, a version or a date
     (?!\d{{1,2}}[-.]\d{{1,2}}[-.]\d{{4}}(?!\d))  # not a day-month-year date
     (?:
-        \(?\+\d+\)?(?:{_SEP}(?:\(\d+\)|\d{{2,}}|\d(?=[ .-]\d)))*   # +94 77 123 4567
+        \(?\+\d+\)?(?:{_SEP}(?:\(\d+\)|\d{{2,}}|\d(?={_SEP}\d)))*   # +94 77 123 4567
       | \(?0\d+\)?(?:{_SEP}(?:\(\d+\)|\d{{2,}}))*                  # 077-123 4567, (011) 234 5678
       | \d+(?:[ .]\d{{2,}})+                                       # 94 77 123 4567
     )

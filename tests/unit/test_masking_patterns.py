@@ -11,7 +11,16 @@ import pytest
 
 from kb_core.masking import patterns
 from kb_core.masking.engine import Span
-from kb_core.masking.patterns import dob, email, employee_no, id_code, long_number, money, phone
+from kb_core.masking.patterns import (
+    _text,
+    dob,
+    email,
+    employee_no,
+    id_code,
+    long_number,
+    money,
+    phone,
+)
 
 MUST_MASK = {
     "EMAIL": ["nimal.perera@example.com", "A.B-c+tag@sub.example.co.uk"],
@@ -150,6 +159,27 @@ EDGE_NEAR_MISS = [
     "error 0x80070005",
     "error 0X1F2E3D4C5B",
     "address 0x1234567890AB",
+    "Salary page gives error 404",
+    "Pay slip fails with HTTP 500",
+    "The basic salary page shows error 500",
+    "Bonus upload fails with error 1001",
+    "salary ticket 12345",
+    "about the salary issue in ticket 4567",
+    "Pay slips emailed to 120 staff",
+    "Salary processing for 120 staff is stuck",
+    "Allowance report exports 250 rows",
+    "The wage report exported 300 records",
+    "Pay slip 12345",
+    "Pay component 1001",
+    "Pay cycle 202610",
+    "Pay head 105",
+    "Pay batch 77777",
+    "Pay scheme 101",
+    "Bonus scheme 305",
+    "Allowance head 105",
+    "Gross salary report for 150 users",
+    "rf 100 mhz",
+    "rp 200 ohms",
 ]
 
 # The same kinds of value written the way mail clients write them: no-break and other Unicode
@@ -160,6 +190,11 @@ TYPOGRAPHY = [
     ("PHONE", "077\u2014123 4567"),
     ("PHONE", "+94\u202f77\u2009123\u20074567"),
     ("PHONE", "+94\u200b77\u200b1234567"),
+    ("PHONE", "077\u200e 123 4567"),
+    ("PHONE", "+94\u200f 77 123 4567"),
+    ("PHONE", "+94\u202b77\u202c1234567"),
+    ("PHONE", "077\u00ad123 4567"),
+    ("PHONE", "077\uff0d123 4567"),
     ("AMOUNT", "Rs.\u00a085,000"),
     ("AMOUNT", "LKR\u202f125,000.00"),
     ("AMOUNT", "salary\u00a0is\u00a0125000"),
@@ -200,6 +235,17 @@ MORE_MUST_MASK = [
     ("AMOUNT", "salary: 85,000"),
     ("AMOUNT", "basic salary 85,000"),
     ("AMOUNT", "allowances of 7,500.50"),
+    ("AMOUNT", "US$ 1,200"),
+    ("AMOUNT", "US$5"),
+    ("AMOUNT", "A$ 5,000"),
+    ("AMOUNT", "S$ 12"),
+    ("AMOUNT", "RS 232"),
+    ("AMOUNT", "TK 421"),
+    ("AMOUNT", "Rf 40"),
+    ("AMOUNT", "5000 Tk"),
+    ("AMOUNT", "5000 TK"),
+    ("AMOUNT", "85,000 Rs."),
+    ("AMOUNT", "85,000 rs"),
     ("AMOUNT", "Rs 50"),
     ("AMOUNT", "Rs. 5"),
     ("AMOUNT", "$5"),
@@ -233,6 +279,15 @@ MORE_MUST_MASK = [
     ("EMPLOYEE_ID", "Employee number - 204500 - 204560"),
     ("EMPLOYEE_ID", "emp. no 1234"),
     ("EMPLOYEE_ID", "Employee numbers 1001, 1002 and 1003"),
+    ("EMPLOYEE_ID", "EPF number 12345"),
+    ("EMPLOYEE_ID", "EPF Nos 12345"),
+    ("EMPLOYEE_ID", "EPF numbers 12345, 12346"),
+    ("EMPLOYEE_ID", "Employee IDs: 1001, 1002, 1003"),
+    ("EMPLOYEE_ID", "Staff IDs 3001, 3002"),
+    ("EMPLOYEE_ID", "Emp IDs 1001, 1002"),
+    ("EMPLOYEE_ID", "Employee Numbers: 1001; 1002; 1003"),
+    ("EMPLOYEE_ID", "Emp 1001 or 1002"),
+    ("EMPLOYEE_ID", "Emp 1001, 1002 or 1003"),
     ("EMPLOYEE_ID", "Employee numbers 1001, 1002, and 1003"),
     ("EMPLOYEE_ID", "Emp 2045 & 2046"),
     ("EMPLOYEE_ID", "EPF 12345/12346"),
@@ -498,3 +553,39 @@ def test_hex_codes_are_not_ids_but_dotted_digit_groups_of_12_digits_are() -> Non
 def test_the_catch_all_skips_hex_values_but_not_other_digit_runs() -> None:
     text = "Error 0x80070005 and 0X1234567890AB for ref 12345678, not A0x87654321."
     assert [text[s.start : s.end] for s in long_number.find(text)] == ["12345678", "87654321"]
+
+
+def test_a_dollar_after_letters_is_a_currency_also_after_a_pay_word() -> None:
+    cases = {
+        "salary is US$ 1,200": ["US$ 1,200"],
+        "allowance of US$1200": ["US$1200"],
+        "bonus A$ 5,000 paid": ["A$ 5,000"],
+        "Pay US$5 and S$ 12": ["US$5", "S$ 12"],
+    }
+    for text, expected in cases.items():
+        assert [text[s.start : s.end] for s in money.find(text)] == expected, text
+
+
+def test_rf_and_rp_need_a_capital_but_rs_and_tk_do_not() -> None:
+    for text in ("rf 100", "rp 200", "RP 200", "RF 100"):
+        assert money.find(text) == [], text
+    for text in ("Rf 100", "Rp 200", "rs 100", "RS 100", "tk 100", "TK 100"):
+        assert money.find(text) != [], text
+
+
+def test_a_count_or_code_after_a_pay_word_is_not_an_amount_but_an_amount_still_is() -> None:
+    cases = {
+        "Salary page gives error 404 for 125,000 staff": [],
+        "The salary of Nimal is 125,000 and the pay slip 12345 failed": ["125,000"],
+        "Pay slips emailed to 120 staff, bonus was 15000": ["bonus was 15000"],
+    }
+    for text, expected in cases.items():
+        assert [text[s.start : s.end] for s in money.find(text)] == expected, text
+
+
+def test_normalise_never_changes_the_length() -> None:
+    assert all(len(replacement) == 1 for replacement in _text._TABLE.values())
+    every_key = "".join(chr(code) for code in _text._TABLE)
+    assert len(_text.normalise(every_key)) == len(every_key)
+    mixed = "a\u00a0b\u200ec\u00add\uff0de\r\nf\u2013g"
+    assert len(_text.normalise(mixed)) == len(mixed)

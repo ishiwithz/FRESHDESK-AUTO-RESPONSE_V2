@@ -10,9 +10,11 @@ _SPACES = (
     "\u202f\u205f\u3000"
     "\u200b\u200c\u200d\u2060\ufeff"  # zero-width characters: invisible, but they split numbers
 )
-_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212"  # hyphens, en and em dashes, minus
+# Direction marks and embeddings (LRM, RLM, ...): common in Dhivehi and Arabic-script copy-paste.
+_DIRECTION_MARKS = "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+_DASHES = "\u00ad\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uff0d"  # soft and fullwidth hyphens too
 
-_TABLE = {ord(c): " " for c in _SPACES} | {ord(c): "-" for c in _DASHES}
+_TABLE = {ord(c): " " for c in _SPACES + _DIRECTION_MARKS} | {ord(c): "-" for c in _DASHES}
 
 
 def normalise(text: str) -> str:

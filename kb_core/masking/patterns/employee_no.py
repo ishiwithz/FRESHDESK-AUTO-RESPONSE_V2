@@ -1,10 +1,10 @@
 """Employee numbers: 3 to 10 digits right after an employee label (owner, 2026-10-11).
 
-Labels: Emp, Emp., Emp No, Employee, Employee No/Number(s)/ID, EPF, EPF No, Staff No/ID. After the
-label may come spaces, ":", "#", "=", "-", "is" or Markdown bold "**". Several numbers may follow,
-joined by ",", "and", "&", "/", "to" or "-" (`1001, 1002 and 1003`, `204500 to 204560`,
-`12345/12346`): every number in the chain is masked. Only the digits are masked; the label stays
-readable.
+Labels: Emp, Emp., Emp No, Employee, Employee No/Number(s)/ID(s), EPF, EPF No/Number(s), Staff
+No/Number(s)/ID(s). After the label may come spaces, ":", "#", "=", "-", "is" or Markdown bold
+"**". Several numbers may follow, joined by ",", ";", "and", "or", "&", "/", "to" or "-"
+(`1001, 1002 and 1003`, `204500 to 204560`, `12345/12346`): every number in the chain is masked.
+Only the digits are masked; the label stays readable.
 """
 
 import re
@@ -18,14 +18,14 @@ VERIFIED = False
 
 _LABEL = r"""
     \b(?:
-        emp(?:loyee)?\.?(?:[ ]+(?:nos?|numbers?|id)\b\.?)?
-      | epf(?:[ ]+no\b\.?)?
-      | staff[ ]+(?:nos?|numbers?|id)\b\.?
+        emp(?:loyee)?\.?(?:[ ]+(?:nos?|numbers?|ids?)\b\.?)?
+      | epf(?:[ ]+(?:nos?|numbers?)\b\.?)?
+      | staff[ ]+(?:nos?|numbers?|ids?)\b\.?
     )
 """
 _AFTER_LABEL = r"(?:\s|[:#=-]|\*\*|\bis\b){0,12}"
 _NUMBER = r"\d{3,10}(?!\d)"
-_JOIN = r"(?:[ ]*[,&/-][ ]*(?:and[ ]+)?|[ ]+(?:and|to)[ ]+)"  # "," "&" "/" "-" ", and" "and" "to"
+_JOIN = r"(?:[ ]*[,;&/-][ ]*(?:(?:and|or)[ ]+)?|[ ]+(?:and|or|to)[ ]+)"  # , ; & / - and or to
 _CHAIN = re.compile(
     rf"{_LABEL}{_AFTER_LABEL}(?P<numbers>{_NUMBER}(?:{_JOIN}{_NUMBER})*)", re.I | re.X
 )
