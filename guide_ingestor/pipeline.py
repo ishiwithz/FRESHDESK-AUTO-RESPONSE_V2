@@ -125,6 +125,7 @@ def build_guide(
         _contexts(sections),
         settings.images_dir,
         settings.vision_model,
+        source_id=guide.source_id,
     )
     finals = [final for draft in drafts for final in _fit(draft, draft.text, resolved, limit)]
     finals = [final for final in finals if final.text.strip()]  # never an empty embed text

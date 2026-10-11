@@ -85,15 +85,54 @@ def test_clean_icon_label() -> None:
     assert clean_icon_label('"Edit".') == "Edit"
     assert clean_icon_label("  Delete icon.  ") == "Delete icon"
     assert clean_icon_label("'Save'!") == "Save"
+    assert clean_icon_label("**Add**") == "Add"
+
+
+def test_clean_icon_label_takes_the_first_line_and_collapses_spaces() -> None:
+    assert clean_icon_label("\n  Add   new \t row.\nIt adds a row to the grid.") == "Add new row"
+    assert clean_icon_label("  \n\t") == ""
 
 
 def test_icon_replacement_never_doubles_icon() -> None:
     assert icon_replacement("Edit") == "[Edit icon]"
     assert icon_replacement("Edit icon") == "[Edit icon]"
     assert icon_replacement('"Edit Icon".') == "[Edit Icon]"
-    assert icon_replacement("") == "[icon]"
+    assert icon_replacement("Lexicon") == "[Lexicon icon]"  # L191: a word ending in "icon"
+
+
+def test_icon_replacement_bounds_the_label() -> None:
+    assert icon_replacement("Add New Record Icon") == "[Add New Record Icon]"  # 4 words
+    assert icon_replacement("Add a new leave row") == "[icon]"  # 5 words: generic
+    long_answer = "This icon appears to be a pencil.\nIt is used to edit the record."
+    assert icon_replacement(long_answer) == "[icon]"
+    assert icon_replacement("Pencil\nUsed to edit the selected record in the grid.") == (
+        "[Pencil icon]"
+    )
+
+
+def test_empty_icon_label_is_not_described() -> None:
+    for answer in ("", "  \n ", '"".', "?"):
+        assert icon_replacement(answer) == ""
 
 
 def test_screenshot_replacement_is_one_line() -> None:
     text = " A form\n with  fields. "
     assert screenshot_replacement(text) == "[Screenshot: A form with fields.]"
+    assert (
+        screenshot_replacement("Line one.\n\nLine two.\r\n") == "[Screenshot: Line one. Line two.]"
+    )
+
+
+def test_empty_screenshot_description_is_not_described() -> None:
+    assert screenshot_replacement("") == ""
+    assert screenshot_replacement(" \n\t ") == ""
+
+
+def test_apply_images_skips_images_without_text() -> None:
+    resolved = {
+        "[[IMG:4:1]]": _resolved("[[IMG:4:1]]", "icon", ""),
+        "[[IMG:4:2]]": _resolved("[[IMG:4:2]]", "icon", "[Save icon]"),
+    }
+    out, links = apply_images("Click [[IMG:4:1]] then [[IMG:4:2]] to finish.", resolved)
+    assert out == "Click then [Save icon] to finish."
+    assert links == [("hash-[[IMG:4:2]]", 0)]

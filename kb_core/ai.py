@@ -87,7 +87,12 @@ class AIClient(Protocol):
 
     def distill(self, text: MaskedText, instructions: str) -> Distillation: ...
 
-    def describe_image(self, png: bytes, context: str) -> str: ...
+    def describe_image(
+        self, png: bytes, context: str, *, max_output_tokens: int | None = None
+    ) -> str:
+        """The model's answer to `context` about the image, at most `max_output_tokens` long
+        (reasoning tokens included); may be empty."""
+        ...
 
     def verify_models(self, *, probe_vision: bool = False) -> None: ...
 

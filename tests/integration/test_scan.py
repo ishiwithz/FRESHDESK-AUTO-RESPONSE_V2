@@ -50,8 +50,10 @@ class FailingAI(FakeAI):
 
 
 class HugeDescriptionAI(FakeAI):
-    def describe_image(self, png: bytes, context: str) -> str:
-        super().describe_image(png, context)
+    def describe_image(
+        self, png: bytes, context: str, *, max_output_tokens: int | None = None
+    ) -> str:
+        super().describe_image(png, context, max_output_tokens=max_output_tokens)
         return " ".join(["grid"] * 900)
 
 

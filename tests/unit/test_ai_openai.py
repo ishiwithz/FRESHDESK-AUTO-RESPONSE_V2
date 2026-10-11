@@ -199,6 +199,43 @@ def test_describe_image_sends_data_url() -> None:
     assert content[1]["type"] == "input_image"
     assert content[1]["image_url"].startswith("data:image/png;base64,")
     assert out == "a screen"
+    assert "max_output_tokens" not in seen[0]  # no limit unless one is given
+
+
+def test_describe_image_sends_the_output_limit() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return json_response(responses_body("Edit"))
+
+    assert make_client(handler).describe_image(b"\x89PNG", "ctx", max_output_tokens=16) == "Edit"
+    assert seen[0]["max_output_tokens"] == 16
+
+
+def incomplete_body(text: str) -> dict[str, Any]:
+    body = responses_body(text)
+    body["status"] = "incomplete"
+    body["incomplete_details"] = {"reason": "max_output_tokens"}
+    if not text:
+        body["output"] = []
+    return body
+
+
+def test_describe_image_cut_by_the_limit_returns_what_it_got(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return json_response(incomplete_body("A leave form with"))
+
+    with caplog.at_level("WARNING", logger="kb_core.ai_openai"):
+        out = make_client(handler).describe_image(b"\x89PNG", "ctx", max_output_tokens=200)
+    assert out == "A leave form with"
+    [record] = [r for r in caplog.records if r.getMessage() == "image description incomplete"]
+    assert (record.__dict__["reason"], record.__dict__["max_output_tokens"]) == (
+        "max_output_tokens",
+        200,
+    )
 
 
 def model_body(name: str) -> dict[str, Any]:
@@ -232,6 +269,30 @@ def test_verify_models_vision_probe() -> None:
 
     with pytest.raises(ModelCheckError, match="VISION_MODEL"):
         make_client(handler).verify_models(probe_vision=True)
+
+
+def _probe_handler(answer: dict[str, Any], seen: list[dict[str, Any]]) -> Handler:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/v1/models/"):
+            return json_response(model_body(request.url.path.rsplit("/", 1)[1]))
+        seen.append(json.loads(request.content))
+        return json_response(answer)
+
+    return handler
+
+
+def test_vision_probe_uses_the_icon_output_limit() -> None:
+    seen: list[dict[str, Any]] = []
+    make_client(_probe_handler(responses_body("White"), seen)).verify_models(probe_vision=True)
+    [probe] = seen
+    assert probe["max_output_tokens"] == 16
+
+
+def test_vision_probe_without_text_fails_the_model_check() -> None:
+    seen: list[dict[str, Any]] = []
+    client = make_client(_probe_handler(incomplete_body(""), seen))
+    with pytest.raises(ModelCheckError, match="VISION_MODEL 'gpt-6-luna' gave no text within 16"):
+        client.verify_models(probe_vision=True)
 
 
 @pytest.mark.usefixtures("clean_env")

@@ -2,9 +2,13 @@
 
 Guide screenshots go to the vision model unmasked (decision 6). Descriptions are cached in
 `kb_images` by the SHA-256 of the image bytes, so a picture is described once across all guides.
+The answers are bounded (prompt and output limit) and normalised when they are put into chunk
+text, which also repairs a description cached before (decision 57). An empty answer is never
+cached, so a later build asks again.
 """
 
 import hashlib
+import logging
 import os
 import re
 import tempfile
@@ -20,16 +24,26 @@ from kb_core.store import Conn, cached_image_description, upsert_image
 
 type ImageKind = Literal["screenshot", "icon", "decorative"]
 
+log = logging.getLogger(__name__)
+
 SCREENSHOT_MIN_WIDTH = 300
 SCREENSHOT_MIN_HEIGHT = 150
 DECORATIVE_MAX_SIDE = 16  # under this many px wide or high (decision 44)
 DECORATIVE_MIN_PAGES = 3  # the same image on this many pages of one guide (decision 44)
 CONTEXT_CHARS = 600  # decision 46
-SCREENSHOT_PROMPT = "Describe this PeoplesHR screen for a support agent. Nearby text: {context}"
-ICON_PROMPT = "Name this user-interface icon in 1-3 words."
+# Decision 57: no personal names, ID numbers, amounts or other field values are transcribed.
+SCREENSHOT_PROMPT = (
+    "Describe this PeoplesHR screen for a support agent in one paragraph of at most 70 words. "
+    "Name the screen, its fields and its buttons only. Do not copy personal names, ID numbers, "
+    "amounts or other values shown in fields. Nearby text: {context}"
+)
+ICON_PROMPT = "Name this user-interface icon. Answer with only the icon's name, 1-3 words."
+SCREENSHOT_MAX_TOKENS = 200  # output limit of a screenshot description (decision 57)
+ICON_MAX_TOKENS = 16  # output limit of an icon label; the Responses API minimum (decision 57)
+ICON_LABEL_MAX_WORDS = 4  # a longer label is shown as the generic `[icon]`
 
 _MARKER = re.compile(r"([ \t]*)(\[\[IMG:\d+:\d+\]\])([ \t]*)")
-_LABEL_QUOTES = " \t\r\n\"'`‘’“”"  # noqa: RUF001
+_LABEL_QUOTES = " \t\r\n\"'`*‘’“”"  # noqa: RUF001
 _LABEL_TAIL = _LABEL_QUOTES + ".,;:!?"
 
 
@@ -58,20 +72,29 @@ def classify(image: PageImage, page_number: int, pages_with_hash: int) -> ImageK
 
 
 def clean_icon_label(label: str) -> str:
-    return label.strip(_LABEL_QUOTES).rstrip(_LABEL_TAIL).strip(_LABEL_QUOTES)
+    """The first line of the answer, whitespace collapsed, without quotes or end punctuation."""
+    first = next((line for line in label.splitlines() if line.strip()), "")
+    collapsed = " ".join(first.split())
+    return collapsed.strip(_LABEL_QUOTES).rstrip(_LABEL_TAIL).strip(_LABEL_QUOTES)
 
 
 def icon_replacement(label: str) -> str:
-    cleaned = clean_icon_label(label)
-    if not cleaned:
+    """`[<label> icon]`; `[icon]` for a label over `ICON_LABEL_MAX_WORDS` words; `""` (the image
+    counts as not described) for an empty one."""
+    words = clean_icon_label(label).split()
+    if not words:
+        return ""
+    if len(words) > ICON_LABEL_MAX_WORDS:
         return "[icon]"
-    if cleaned.lower().endswith("icon"):
-        return f"[{cleaned}]"
-    return f"[{cleaned} icon]"
+    if words[-1].casefold() == "icon":
+        return f"[{' '.join(words)}]"
+    return f"[{' '.join(words)} icon]"
 
 
 def screenshot_replacement(description: str) -> str:
-    return f"[Screenshot: {' '.join(description.split())}]"
+    """`[Screenshot: <one paragraph>]`; `""` (not described) for an empty description."""
+    paragraph = " ".join(description.split())
+    return f"[Screenshot: {paragraph}]" if paragraph else ""
 
 
 def _replacement(kind: ImageKind, description: str | None) -> str:
@@ -106,8 +129,12 @@ def _save_png(images_dir: Path, digest: str, png: bytes) -> Path:
 
 def _describe(ai: AIClient, image: PageImage, kind: ImageKind, context: str) -> str:
     if kind == "icon":
-        return ai.describe_image(image.png, ICON_PROMPT)
-    return ai.describe_image(image.png, SCREENSHOT_PROMPT.format(context=context[:CONTEXT_CHARS]))
+        return ai.describe_image(image.png, ICON_PROMPT, max_output_tokens=ICON_MAX_TOKENS)
+    return ai.describe_image(
+        image.png,
+        SCREENSHOT_PROMPT.format(context=context[:CONTEXT_CHARS]),
+        max_output_tokens=SCREENSHOT_MAX_TOKENS,
+    )
 
 
 def resolve_images(
@@ -117,12 +144,16 @@ def resolve_images(
     contexts: Mapping[str, str],
     images_dir: Path,
     vision_model: str,
+    *,
+    source_id: str = "",
 ) -> dict[str, ResolvedImage]:
     """Classify every marker, describe each distinct image once, store files and `kb_images` rows.
 
     Returns the resolution per marker. Decorative images get a row without description and no AI
     call; when a hash is decorative on one page and real on another, the real kind and its
-    description win. Rows exist before the caller publishes the version that links to them.
+    description win. Rows exist before the caller publishes the version that links to them. An
+    image without a description (an empty answer) gets no text and no row; `source_id` names the
+    guide in the log.
     """
     entries = [(page.number, image) for page in doc.pages for image in page.images]
     hashes = {image.marker: image_hash(image.png) for _, image in entries}
@@ -138,7 +169,9 @@ def resolve_images(
         members[digest].append(image)
 
     descriptions = {
-        digest: _resolve_hash(conn, ai, images, kinds, contexts, images_dir, vision_model)
+        digest: _resolve_hash(
+            conn, ai, images, kinds, contexts, images_dir, vision_model, source_id
+        )
         for digest, images in members.items()
     }
     return {
@@ -157,8 +190,10 @@ def _resolve_hash(
     contexts: Mapping[str, str],
     images_dir: Path,
     vision_model: str,
+    source_id: str,
 ) -> str | None:
-    """Describe one distinct image (unless cached) and store it; None when it is decorative."""
+    """Describe one distinct image (unless cached) and store it; None when it is decorative or
+    the answer is empty (then nothing is stored, so a later build asks again)."""
     first = images[0]
     digest = image_hash(first.png)
     real = next((i for i in images if kinds[i.marker] != "decorative"), None)
@@ -167,14 +202,24 @@ def _resolve_hash(
         upsert_image(conn, digest, "decorative", None, _relative_path(digest), None)
         return None
     cached = cached_image_description(conn, digest)
-    if cached is not None:
+    if cached is not None and cached.strip():
         _save_png(images_dir, digest, real.png)
         return cached
     kind = kinds[real.marker]
     description = _describe(ai, real, kind, contexts.get(real.marker, ""))
+    if not description.strip():
+        _log_undescribed(source_id, digest, kind, "empty answer")
+        return None
     _save_png(images_dir, digest, real.png)
     upsert_image(conn, digest, kind, description, _relative_path(digest), vision_model)
     return description
+
+
+def _log_undescribed(source_id: str, digest: str, kind: ImageKind, detail: str) -> None:
+    log.warning(
+        "image not described",
+        extra={"file": source_id, "image_hash": digest, "kind": kind, "detail": detail},
+    )
 
 
 def apply_images(

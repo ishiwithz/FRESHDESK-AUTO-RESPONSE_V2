@@ -10,7 +10,7 @@ from typing import Any
 import psycopg
 import pytest
 
-from guide_ingestor.images import SCREENSHOT_PROMPT, image_hash
+from guide_ingestor.images import ICON_PROMPT, SCREENSHOT_PROMPT, image_hash
 from guide_ingestor.naming import GuideFile, parse_guide_file
 from guide_ingestor.pdf_parse import ParsedDocument, ParsedPage
 from guide_ingestor.pipeline import GuideBuildError, build_guide, build_guide_version
@@ -34,8 +34,10 @@ class WordyAI(FakeAI):
         super().__init__()
         self.words = words
 
-    def describe_image(self, png: bytes, context: str) -> str:
-        super().describe_image(png, context)
+    def describe_image(
+        self, png: bytes, context: str, *, max_output_tokens: int | None = None
+    ) -> str:
+        super().describe_image(png, context, max_output_tokens=max_output_tokens)
         return " ".join(["grid"] * self.words)
 
 
@@ -189,6 +191,73 @@ def test_error_message_section_becomes_screen_chunks(db: Conn, tmp_path: Path) -
         "Please select a leave type.\nThe from date cannot be after the to date."
     )
     assert errors[0].embed_text == f"{errors[0].heading_path}\n{errors[0].content}"
+
+
+# --- vision answers (decision 57) -------------------------------------------------------------
+
+
+VISION_ANSWERS = {  # by the image number at the end of the fake PNG
+    1: "This icon appears to be a pencil that edits the selected record.\nIt is blue.",
+    2: '  "Save".\nThe disk saves the form.',
+    3: "",
+    4: "A leave application form.\n\nIt has a Leave Type list,   a From Date field\nand a Save.",
+}
+
+
+class MessyAI(FakeAI):
+    """Vision answers shaped like real ones: multi-line, long, quoted, empty."""
+
+    def describe_image(
+        self, png: bytes, context: str, *, max_output_tokens: int | None = None
+    ) -> str:
+        super().describe_image(png, context, max_output_tokens=max_output_tokens)
+        return VISION_ANSWERS[int(png.decode().rsplit("-", 1)[1])]
+
+
+MESSY_BODY = (
+    "## **1 Overview**\n\n"
+    f"{sentences('leave', 3)}\n\n"
+    "1. Click [[IMG:3:1]] to edit the request, [[IMG:3:2]] to save it and [[IMG:3:3]] to close.\n"
+    "[[IMG:3:4]]\n"
+)
+ICONS = {1: (24, 24), 2: (24, 24), 3: (24, 24)}
+
+
+def test_vision_answers_are_bounded_and_normalised(db: Conn, tmp_path: Path) -> None:
+    ai, parser = MessyAI(), FakeParser(sizes=ICONS)
+    _, [chunk], chunk_images, _ = _build(db, tmp_path, MESSY_BODY, ai=ai, parser=parser)
+
+    lines = chunk.content.split("\n")
+    assert "1. Click [icon] to edit the request, [Save icon] to save it and to close." in lines
+    assert (
+        "[Screenshot: A leave application form. It has a Leave Type list, a From Date field "
+        "and a Save.]"
+    ) in lines
+    digests = {n: image_hash(parser.png("HBS-HRM-ABS-UGD.pdf", n)) for n in (1, 2, 3, 4)}
+    assert chunk_images == {0: [(digests[1], 0), (digests[2], 1), (digests[4], 2)]}
+
+    prompts = [prompt for _, prompt in ai.describe_inputs]
+    assert prompts[:3] == [ICON_PROMPT] * 3
+    assert prompts[3].startswith(CONTEXT_PREFIX)
+    assert "Do not copy personal names, ID numbers, amounts" in prompts[3]
+    assert ai.describe_limits == [16, 16, 16, 200]
+
+
+def test_empty_vision_answer_is_not_cached(db: Conn, tmp_path: Path) -> None:
+    parser = FakeParser(sizes=ICONS)
+    _build(db, tmp_path, MESSY_BODY, ai=MessyAI(), parser=parser)
+    digests = {n: image_hash(parser.png("HBS-HRM-ABS-UGD.pdf", n)) for n in (1, 2, 3, 4)}
+    rows = db.execute(
+        "SELECT image_hash, description FROM kb_images WHERE image_hash = ANY(%s)",
+        (list(digests.values()),),
+    ).fetchall()
+    stored = {r["image_hash"]: r["description"] for r in rows}
+    assert digests[3] not in stored  # no "" cached ...
+    assert stored[digests[1]] == VISION_ANSWERS[1]  # ... the others are, as answered
+
+    again = MessyAI()
+    _build(db, tmp_path, MESSY_BODY, ai=again, parser=parser)
+    assert [png for png, _ in again.describe_inputs] == [parser.png("HBS-HRM-ABS-UGD.pdf", 3)]
 
 
 # --- images (R22) -----------------------------------------------------------------------------

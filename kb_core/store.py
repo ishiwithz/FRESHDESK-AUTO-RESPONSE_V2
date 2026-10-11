@@ -242,7 +242,8 @@ def upsert_image(
     file_path: str,
     model: str | None,
 ) -> None:
-    """Insert the image if missing; a cached description is never replaced, only filled in.
+    """Insert the image if missing; a cached description is never replaced, only filled in
+    (a blank one counts as missing).
 
     `file_path` is relative to IMAGES_DIR (`<hash>.png`), never an absolute path.
     """
@@ -251,7 +252,8 @@ def upsert_image(
         "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (image_hash) DO UPDATE SET "
         "kind = EXCLUDED.kind, description = EXCLUDED.description, "
         "file_path = EXCLUDED.file_path, model = EXCLUDED.model "
-        "WHERE kb_images.description IS NULL AND EXCLUDED.description IS NOT NULL",
+        "WHERE coalesce(kb_images.description, '') !~ '[^[:space:]]' "
+        "AND EXCLUDED.description IS NOT NULL",
         (image_hash, kind, description, file_path, model),
     )
 

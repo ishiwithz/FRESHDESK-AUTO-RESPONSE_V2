@@ -33,6 +33,9 @@ OPENAI_TIMEOUT = openai.Timeout(60.0, connect=5.0)
 OPENAI_MAX_RETRIES = 2
 EMBEDDING_MAX_TOKENS = 8191
 EMBEDDING_BATCH_SIZE = 64
+# The probe's output limit: the icon-label limit of the guide scan (`guide_ingestor.images`), and
+# the smallest `max_output_tokens` the Responses API accepts.
+PROBE_MAX_TOKENS = 16
 PROBE_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
 )
@@ -227,7 +230,12 @@ class OpenAIClient:
         except (AIError, ValueError):
             return custom_id, "batch response was not a valid distillation"
 
-    def describe_image(self, png: bytes, context: str) -> str:
+    def describe_image(
+        self, png: bytes, context: str, *, max_output_tokens: int | None = None
+    ) -> str:
+        """The answer, stripped. `max_output_tokens` (Responses API) also counts reasoning
+        tokens; an answer cut by it is returned as far as it got (possibly empty), with a
+        warning."""
         model = self._settings.vision_model
         self._log("describe_image", model, 1)
         data_url = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
@@ -238,9 +246,24 @@ class OpenAIClient:
                 {"type": "input_image", "image_url": data_url, "detail": "auto"},
             ],
         }
+        limit = openai.omit if max_output_tokens is None else max_output_tokens
         response = self._call(
-            "responses", model, lambda: self._client.responses.create(model=model, input=[message])
+            "responses",
+            model,
+            lambda: self._client.responses.create(
+                model=model, input=[message], max_output_tokens=limit
+            ),
         )
+        if response.status == "incomplete":
+            details = response.incomplete_details
+            log.warning(
+                "image description incomplete",
+                extra={
+                    "model": model,
+                    "reason": details.reason if details else None,
+                    "max_output_tokens": max_output_tokens,
+                },
+            )
         return response.output_text.strip()
 
     def verify_models(self, *, probe_vision: bool = False) -> None:
@@ -269,11 +292,25 @@ class OpenAIClient:
             except openai.OpenAIError as exc:
                 raise _translate("models", name, exc) from None
         if probe_vision:
-            try:
-                self.describe_image(PROBE_PNG, "Describe this image in one word.")
-            except AIFatalError as exc:
-                if exc.status_code != 400:
-                    raise
-                raise ModelCheckError(
-                    f"VISION_MODEL '{s.vision_model}' does not accept images"
-                ) from None
+            self._probe_vision()
+
+    def _probe_vision(self) -> None:
+        """One tiny image with the smallest output limit the guide scan uses (an icon label):
+        the model must accept images and answer within that limit."""
+        model = self._settings.vision_model
+        try:
+            answer = self.describe_image(
+                PROBE_PNG, "Describe this image in one word.", max_output_tokens=PROBE_MAX_TOKENS
+            )
+        except AIFatalError as exc:
+            if exc.status_code != 400:
+                raise
+            raise ModelCheckError(
+                f"VISION_MODEL '{model}' refused the image probe (status 400): it may not accept "
+                f"images or a {PROBE_MAX_TOKENS}-token output limit"
+            ) from None
+        if not answer:
+            raise ModelCheckError(
+                f"VISION_MODEL '{model}' gave no text within {PROBE_MAX_TOKENS} output tokens "
+                "(a reasoning model can spend them all on reasoning); icon labels would be empty"
+            )

@@ -33,6 +33,7 @@ class FakeAI:
         self.embed_masked_inputs: list[MaskedText] = []
         self.distill_inputs: list[MaskedText] = []
         self.describe_inputs: list[tuple[bytes, str]] = []
+        self.describe_limits: list[int | None] = []  # max_output_tokens of each describe call
         self.verify_calls = 0
         self.submit_calls = 0
         self.collect_calls = 0
@@ -76,8 +77,11 @@ class FakeAI:
         self.distill_inputs.append(text)
         return self.distill_result(text)
 
-    def describe_image(self, png: bytes, context: str) -> str:
+    def describe_image(
+        self, png: bytes, context: str, *, max_output_tokens: int | None = None
+    ) -> str:
         self.describe_inputs.append((png, context))
+        self.describe_limits.append(max_output_tokens)
         return f"fake description {hashlib.sha256(png).hexdigest()[:8]}"
 
     def verify_models(self, *, probe_vision: bool = False) -> None:

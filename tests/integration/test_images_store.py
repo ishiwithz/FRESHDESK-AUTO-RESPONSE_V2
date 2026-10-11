@@ -6,7 +6,13 @@ from typing import Any
 import psycopg
 import pytest
 
-from guide_ingestor.images import apply_images, image_hash, resolve_images
+from guide_ingestor.images import (
+    ICON_PROMPT,
+    SCREENSHOT_PROMPT,
+    apply_images,
+    image_hash,
+    resolve_images,
+)
 from guide_ingestor.pdf_parse import PageImage, ParsedDocument, ParsedPage
 from kb_core.store import (
     NewChunk,
@@ -61,10 +67,8 @@ def test_resolve_describes_once_and_caches(db: Conn, tmp_path: Path) -> None:
     # one call for the screenshot (shared by two pages), one for the icon, none for decorative
     assert len(ai.describe_inputs) == 2
     sent = dict(ai.describe_inputs)
-    assert sent[shot_png] == (
-        "Describe this PeoplesHR screen for a support agent. Nearby text: " + "x" * 600
-    )
-    assert sent[icon_png] == "Name this user-interface icon in 1-3 words."
+    assert sent[shot_png] == SCREENSHOT_PROMPT.format(context="x" * 600)
+    assert sent[icon_png] == ICON_PROMPT
     shot_hash = image_hash(shot_png)
     assert shot_hash == hashlib.sha256(shot_png).hexdigest()
     first = resolved["[[IMG:2:1]]"]
@@ -126,6 +130,17 @@ def test_resolve_describes_hash_first_seen_as_decorative(db: Conn, tmp_path: Pat
     assert len(ai.describe_inputs) == 1
     assert resolved["[[IMG:3:1]]"].kind == "screenshot"
     assert cached_image_description(db, image_hash(png)) is not None
+
+
+def test_blank_cached_description_is_asked_again(db: Conn, tmp_path: Path) -> None:
+    png = _png("blank")
+    upsert_image(db, image_hash(png), "screenshot", "  ", f"{image_hash(png)}.png", "old")
+    ai = FakeAI()
+    resolved = resolve_images(db, ai, _doc_of(_page(2, _shot(2, 1, png))), {}, tmp_path, "m")
+    assert len(ai.describe_inputs) == 1
+    description = f"fake description {image_hash(png)[:8]}"
+    assert resolved["[[IMG:2:1]]"].replacement == f"[Screenshot: {description}]"
+    assert cached_image_description(db, image_hash(png)) == description  # the blank is filled
 
 
 def test_resolve_then_apply_round_trip(db: Conn, tmp_path: Path) -> None:
