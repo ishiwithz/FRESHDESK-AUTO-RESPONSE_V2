@@ -341,7 +341,12 @@ def test_a_word_two_known_names_share_keeps_its_own_placeholder() -> None:
 def test_a_known_company_in_an_email_domain_leaves_the_address_whole() -> None:
     s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(companies=("Acmelanka",)))
     out = s.mask("Contact kasun.perera@acmelanka.example or Acmelanka").text
-    assert out == "Contact <EMAIL_1> or <COMPANY_1>"
+    # The model calls "Contact kasun.perera" a person: the address is masked whole, and "Contact"
+    # (the part of its span outside the address) is masked with it.
+    assert out.endswith("<EMAIL_1> or <COMPANY_1>") and "kasun" not in out
+    assert s.mask("Write to kasun.perera@acmelanka.example or Acmelanka").text.endswith(
+        "<EMAIL_1> or <COMPANY_1>"
+    )
 
 
 def test_a_company_alias_in_an_email_domain_leaves_the_address_whole() -> None:
@@ -474,3 +479,112 @@ def test_find_leaks_still_reports_a_multi_word_known_form_inside_a_term() -> Non
     s = masker.session(KnownValues(people=("Grace Period",)))
     s.mask("Ask Grace Period")
     assert [leak.kind for leak in s.find_leaks("the Grace Period is over")] == ["PERSON"]
+
+
+# a name span of the model must not swallow the detection next to it (re-review N1, N2, N3, N4)
+
+DOB_AFTER_A_NAME = [
+    ("Employee: Kamal Fernando\nDOB: 1990-05-12", ["1990", "05-12", "Kamal", "Fernando"]),
+    ("Name: Kamal Fernando\nDOB: 05/06/1990\nSalary: 125000", ["05/06/1990", "125000", "Fernando"]),
+    ("Employee: Kamal Fernando\nDate of Birth: 12 May 1990", ["1990", "12 May", "Kamal"]),
+    ("Thanks Kamal Fernando\nDOB: 5 June 1990", ["1990", "5 June", "Fernando"]),
+    ("Hi Kamal Fernando\nDOB: 1990-05-12", ["1990", "Kamal", "Fernando"]),
+    ("Dear Kamal Fernando\nDOB: 1990-05-12", ["1990", "Kamal", "Fernando"]),
+    ("Kamal Fernando - Rs 85,000", ["85,000", "Kamal", "Fernando"]),
+    ("Kamal Fernando\nRs 85,000 was paid", ["85,000", "Fernando"]),
+    ("Kamal Fernando 077-123 4567", ["123 4567", "Fernando"]),
+    ("Kamal Fernando\nkamal.f@example.com", ["kamal.f", "Fernando"]),
+]
+
+
+@pytest.mark.parametrize(("text", "gone"), DOB_AFTER_A_NAME)
+def test_a_known_name_next_to_a_detection_leaves_both_masked(text: str, gone: list[str]) -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("Kamal Fernando",)))
+    out = s.mask(text).text
+    assert [g for g in gone if g in out] == []
+
+
+@pytest.mark.parametrize(("text", "gone"), DOB_AFTER_A_NAME)
+def test_a_name_the_model_finds_next_to_a_detection_leaves_both_masked(
+    text: str, gone: list[str]
+) -> None:
+    out = PiiMasker(Allowlist.from_terms([])).mask(text).text
+    assert [g for g in gone if g in out] == []
+
+
+def test_a_surname_next_to_a_dob_line_is_masked_with_the_dob() -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("Nimal Perera",)))
+    out = s.mask("Mr Perera\nDOB: 5 June 1990").text
+    assert "Perera" not in out and "1990" not in out and "5 June" not in out
+
+
+def test_a_known_company_next_to_an_amount_is_masked() -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(companies=("Zephyrix Pvt Ltd",)))
+    assert s.mask("Zephyrix Rs 85,000 - shows").text == "<COMPANY_1> <AMOUNT_1> - shows"
+    out = s.mask("Zephyrix - Rs 85,000 / Kamal Silva -").text
+    assert "Zephyrix" not in out and "85,000" not in out
+
+
+def test_a_known_name_stays_masked_when_the_longer_detection_cannot_win() -> None:
+    # "Rs 85,000" touches a literal placeholder, so resolve would drop it; the name must stay.
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("Basic Perera",)))
+    out = s.mask("Basic <PERSON_1>Rs 85,000").text
+    assert "Basic" not in out
+
+
+@pytest.mark.parametrize(
+    ("known", "text", "gone"),
+    [
+        (("Nimal Silva",), "<PERSON_7> Silva <PERSON_1>", ["Silva"]),
+        (("Nimal Perera",), "Perera - <EMAIL_3> Thanks In Advance", ["Perera"]),
+        (
+            ("Nimal Silva", "Kamal Silva"),
+            "<EMAIL_3> Nimal Silva - Kamal - <PERSON_7> Silva",
+            ["Nimal", "Kamal"],
+        ),
+        (("Basic Perera",), "Basic Perera <PERSON_1>", ["Perera", "Basic"]),
+    ],
+)
+def test_a_known_name_next_to_a_literal_placeholder_is_masked(
+    known: tuple[str, ...], text: str, gone: list[str]
+) -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=known))
+    out = s.mask(text).text
+    assert [g for g in gone if g in out] == []
+    assert "<PERSON_7>" not in out or "<PERSON_7>" in text
+
+
+def test_an_initial_in_front_of_an_allow_listed_term_is_not_taken_for_a_function_word(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "A. Perera Leave Balance"
+    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(0, 23, "PERSON", 4)])
+    masker = PiiMasker(Allowlist.from_terms(["Leave Balance"]))
+    assert masker.mask(text).text == "<PERSON_1> Leave Balance"
+
+
+# the part of a detection that loses to a stronger one on a partial overlap is still masked
+
+
+@pytest.mark.parametrize(
+    ("text", "gone"),
+    [
+        ("Call +94 77 123 4567 LKR 125,000.00 today", ["123 4567", "125,000.00"]),
+        ("Kamal Fernando +94 77 123 4567 LKR 125,000.00", ["Fernando", "125,000.00", "4567"]),
+        ("Salary: 125000\nEmployee No: 4521", ["125000", "4521"]),
+        ("born on 12 May 1990\nUSD 1,200.50", ["1990", "1,200.50"]),
+        ("Emp 204560 USD 1,200.50", ["204560", "1,200.50"]),
+    ],
+)
+def test_overlapping_detections_of_two_kinds_are_all_masked(text: str, gone: list[str]) -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(
+        KnownValues(people=("Kamal Fernando",), phones=("+94771234567",))
+    )
+    out = s.mask(text).text
+    assert [g for g in gone if g in out] == []
+
+
+def test_a_detection_that_touches_a_literal_placeholder_is_cut_not_dropped() -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session()
+    out = s.mask("<PERSON_1>Rs 85,000 and 85,000 Rs<EMAIL_2>").text
+    assert "85,000" not in out

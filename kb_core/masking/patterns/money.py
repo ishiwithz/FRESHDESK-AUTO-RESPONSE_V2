@@ -3,6 +3,8 @@
 * Currency symbol (Rs, Tk, Rp, Rf, the peso sign, $ alone or after up to two letters as in US$
   A$ S$ B$) then ANY number: "Rs 50", "$5", "US$ 1,200", "Rs. 85,000/-". Rs and Tk match in any
   case ("RS 232", "TK 421"); Rf and Rp only as written, so "rf 100 mhz" is text.
+* Between a number and the unit or currency code after it only a space or tab may stand, never a
+  line break ("Salary: 125000" then "Employee No:" on the next line is not a count).
 * Currency code (LKR, BDT, BND, PHP, IDR, MVR, USD) then a number with thousands separators or at
   least three digits, so "PHP 8.1" is not money. A code after the number also counts ("125,000 LKR";
   not PHP, as in "100 PHP files"); so do Tk and Rs after it ("5000 Tk", "85,000 Rs."), unless a
@@ -43,9 +45,9 @@ _NUMBER = rf"(?:{_GROUPED}|\d{{3,}}){_DECIMALS}"  # grouped, or 3+ digits: 900  
 _ANY_NUMBER = rf"(?:{_GROUPED}|\d+){_DECIMALS}"  # after a currency symbol: 5  50
 _FORMATTED = rf"(?:{_GROUPED}{_DECIMALS}|\d{{3,}}[.,]\d{{1,2}})"  # 85,000  85,000.00  85000.00
 _NOT_A_YEAR = r"(?!(?:19|20)\d{2}(?!\d|[.,]\d))"
-_UNIT = (
-    r"(?:%|(?:days?|hours?|hrs?|weeks?|months?|years?|minutes?|mins?|leaves?"
-    r"|employees?|people|staff|users?|rows?|records?|items?|entries|companies|persons?)\b)"
+_UNIT = (  # a count of things is plural: "125000 Employee No" is an amount and a label
+    r"(?:%|(?:days?|hours?|hrs?|weeks?|months?|years?|minutes?|mins?|leaves"
+    r"|employees|people|staff|users|rows|records|items|entries|companies|persons)\b)"
 )
 # $ alone or after up to two letters (US$ A$ S$ B$); Rf and Rp only as written ("rf 100 mhz")
 _SYMBOL = r"(?:Rs\.?|Tk\.?|(?-i:Rf|Rp)\.?|[A-Za-z]{0,2}\$|₱)"
@@ -60,7 +62,7 @@ _PAY_WORD = (
 
 def _pay_amount(number: str) -> str:
     """`number` that is not a year and is not followed by a unit or more digits."""
-    return rf"{_NOT_A_YEAR}{number}(?!\d|[.,]\d|\s?{_UNIT}){_SUFFIX}"
+    return rf"{_NOT_A_YEAR}{number}(?!\d|[.,]\d|[ \t]?{_UNIT}){_SUFFIX}"
 
 
 _CODE_WORD = (  # "pay element 1001", "salary error 404", "pay slip 12345": a code, not an amount
@@ -87,7 +89,7 @@ _CURRENCY_FIRST = (
 )
 # "125,000 LKR", "5000 Tk", "85,000 Rs." (only Rs keeps its dot); not "115200 RS-232"
 _CURRENCY_LAST = (
-    rf"(?<![\w.,]){_NUMBER}\s?(?:(?:LKR|BDT|BND|IDR|MVR|USD|Tk)\b(?!-?\d)|Rs\b(?!-?\d)\.?)"
+    rf"(?<![\w.,]){_NUMBER}[ \t]?(?:(?:LKR|BDT|BND|IDR|MVR|USD|Tk)\b(?!-?\d)|Rs\b(?!-?\d)\.?)"
 )
 _AMOUNT = re.compile(
     f"{_PAY_NEAR}|{_PAY_FAR}|{_PAY_FAR_FORMATTED}|{_CURRENCY_FIRST}|{_CURRENCY_LAST}",
@@ -95,7 +97,12 @@ _AMOUNT = re.compile(
 )
 
 
+_TRAILING_CODE = re.compile(r"\s?(?:LKR|BDT|BND|IDR|MVR|USD|Tk|Rs)\.?$", re.IGNORECASE)
+
+
 def find(text: str) -> list[Span]:
+    """Amount spans in text order. Two of them may overlap by a currency word: the Rs in
+    "204560 Rs 85,000" ends the first and starts the second."""
     norm = normalise(text)
     spans = []
     pos = 0
@@ -103,6 +110,11 @@ def find(text: str) -> list[Span]:
         start, end = m.span(m.lastgroup or 0)  # the amount group of a pay-word match, else all
         spans.append(Span(start, end, KIND, LAYER))
         pos = max(end, m.end())
+        trailing = (
+            _TRAILING_CODE.search(norm, m.start(), m.end()) if norm[m.start()].isdigit() else None
+        )
+        if m.lastgroup is None and trailing:  # "5000 Tk": the code may begin the next amount
+            pos = trailing.start()
         while m.lastgroup and (more := _NEXT_AMOUNT.match(norm, pos)):
             spans.append(Span(*more.span("next"), KIND, LAYER))
             pos = more.end()

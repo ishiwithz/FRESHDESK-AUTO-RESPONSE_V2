@@ -13,11 +13,13 @@ always masked, with one exception: a one-word known person or company that the a
 ("Payroll", "HR") is left alone, or a contact with that name would hide the product term
 everywhere. A multi-word known value is never exempt.
 
-Before the spans are resolved, two rules keep a name from tearing up something bigger, or from
-hiding behind a known name: a known person or company inside a longer span of another kind (an
-e-mail address, a date of birth, an amount) yields to it, so that span is masked whole; and
-overlapping name spans of any layers become their union, so "Nimal Silva" is masked whole when
-only "Nimal" is a known name.
+Before `resolve` picks the winners, three rules keep one detection from hiding or tearing another
+(`resolve` keeps one of two overlapping spans and drops the other whole): a name the model found is
+cut back so it touches no other detection or literal placeholder; overlapping spans of one kind,
+from any layers, become their union ("Nimal Silva" is masked whole when only "Nimal" is a known
+name); and a known person or company inside a longer detection of another kind (an e-mail address
+on a company's domain, a date of birth written with a month that is also a name) steps aside, so
+that detection is masked whole.
 """
 
 import logging
@@ -35,7 +37,7 @@ from kb_core.config import Settings, get_settings
 from kb_core.masking.allowlist import Allowlist, file_terms, guide_terms
 from kb_core.masking.client_patterns import find as find_client_patterns
 from kb_core.masking.client_patterns import load as load_client_patterns
-from kb_core.masking.engine import PLACEHOLDER_RE, Kind, Numbering, Span, resolve
+from kb_core.masking.engine import PLACEHOLDER_RE, Kind, Numbering, Span
 from kb_core.masking.known import KnownValues
 from kb_core.masking.known import find as find_known
 from kb_core.masking.names import find as find_names
@@ -75,51 +77,121 @@ def _kinds(spans: Sequence[Span]) -> dict[str, int]:
     return dict(Counter(span.kind for span in spans))
 
 
-def _yields_to_longer(span: Span, spans: Sequence[Span]) -> bool:
-    """A known person or company lying inside a longer span of another kind."""
+def _contains_longer(outer: Span, inner: Span) -> bool:
     return (
-        span.layer == 1
-        and span.kind in _NAME_KINDS
-        and any(
-            other.kind != span.kind
-            and other.start <= span.start
-            and span.end <= other.end
-            and other.end - other.start > span.end - span.start
-            for other in spans
-        )
+        outer.start <= inner.start
+        and inner.end <= outer.end
+        and outer.end - outer.start > inner.end - inner.start
     )
 
 
-def _without_inner_names(spans: list[Span]) -> list[Span]:
-    """Drop a known name inside a longer span of another kind.
+def _winners(text: str, spans: Sequence[Span]) -> list[Span]:
+    """The spans to mask: the lower layer wins, then the longer span, then the earlier one.
 
-    `resolve` would keep the name (layer 1) and drop the longer span whole, leaving the rest of
-    it, such as the local part of an e-mail address, in clear.
+    Unlike `engine.resolve`, a span that loses to a winner on a partial overlap, or touches a
+    literal placeholder, is not dropped whole: the part nothing else covers is kept (cut to its
+    words), so no digit or letter of it is left in clear.
     """
-    return [span for span in spans if not _yields_to_longer(span, spans)]
+    placeholders = [m.span() for m in PLACEHOLDER_RE.finditer(text)]
+    kept: list[Span] = []
+    for span in sorted(spans, key=lambda s: (s.layer, s.start - s.end, s.start, s.kind)):
+        blocked = sorted(placeholders + [(k.start, k.end) for k in kept])
+        kept.extend(_outside(text, span, blocked))
+    return sorted(kept, key=lambda s: (s.start, s.end))
 
 
-def _merge_people(spans: list[Span]) -> list[Span]:
-    """Overlapping PERSON spans, of any layers, become one: their union, at the lowest layer."""
-    people = sorted((s for s in spans if s.kind == "PERSON"), key=lambda s: (s.start, s.end))
+def _resolve(text: str, spans: list[Span]) -> list[Span]:
+    """`_winners`, except that known names step aside for a longer detection around them.
+
+    A known person or company (layer 1) inside an e-mail address, a date of birth, an amount, ...
+    would win and cut the longer span into pieces ("kasun.perera@" and ".example" around a
+    company). The names yield when that span then survives whole; if it would not survive anyway
+    (it touches a literal placeholder, say), they stay.
+    """
+    kept = _winners(text, spans)
+    for outer in [o for o in spans if o.kind not in _NAME_KINDS and o not in kept]:
+        inside = [
+            s for s in kept if s.layer == 1 and s.kind in _NAME_KINDS and _contains_longer(outer, s)
+        ]
+        if not inside:
+            continue
+        without = [s for s in spans if s not in inside]
+        trial = _winners(text, without)
+        if outer in trial:
+            spans, kept = without, trial
+    return kept
+
+
+def _outside(text: str, span: Span, blocked: Sequence[tuple[int, int]]) -> list[Span]:
+    """The parts of `span` that touch none of the (sorted) blocked ranges, cut to their words."""
+    if not any(start < span.end and span.start < end for start, end in blocked):
+        return [span]
+    parts = []
+    cursor = span.start
+    for start, end in blocked:
+        if end <= cursor or start >= span.end:
+            continue
+        if start > cursor:
+            parts.append((cursor, start))
+        cursor = max(cursor, end)
+    if cursor < span.end:
+        parts.append((cursor, span.end))
+    cut = []
+    for begin, stop in parts:
+        words = list(_WORD_TOKEN.finditer(text, begin, stop))
+        if words:
+            cut.append(Span(words[0].start(), words[-1].end(), span.kind, span.layer))
+    return cut
+
+
+def _cut_back(text: str, spans: list[Span]) -> list[Span]:
+    """Cut every name the model found back so it touches no other detection or placeholder.
+
+    Presidio often runs a name on into the next word ("Kamal Fernando\nDOB"). Left as it is, that
+    span would overlap the date of birth, and one of the two would be dropped whole by `resolve`.
+    """
+    blocked = sorted(
+        [(s.start, s.end) for s in spans if s.kind != "PERSON"]
+        + [m.span() for m in PLACEHOLDER_RE.finditer(text)]
+    )
+    cut: list[Span] = []
+    for span in spans:
+        if span.kind == "PERSON" and span.layer == _NAME_LAYER:
+            cut.extend(_outside(text, span, blocked))
+        else:
+            cut.append(span)
+    return cut
+
+
+def _merge_overlapping(spans: list[Span]) -> list[Span]:
+    """Overlapping spans of one kind, from any layers, become one: their union, lowest layer.
+
+    A name seen by two detectors, "204560 USD" and "USD 1,200.50" side by side: `resolve` would
+    keep one of two overlapping spans and drop the other whole, leaving its own part in clear.
+    """
     merged: list[Span] = []
-    for span in people:
-        if merged and span.start < merged[-1].end:
-            last = merged[-1]
+    for span in sorted(spans, key=lambda s: (s.kind, s.start, s.end)):
+        last = merged[-1] if merged else None
+        if last is not None and last.kind == span.kind and span.start < last.end:
             end = max(last.end, span.end)
-            merged[-1] = Span(last.start, end, "PERSON", min(last.layer, span.layer))
+            merged[-1] = Span(last.start, end, span.kind, min(last.layer, span.layer))
         else:
             merged.append(span)
-    return [s for s in spans if s.kind != "PERSON"] + merged
+    return merged
+
+
+def _is_function_word(text: str, word: re.Match[str]) -> bool:
+    """ "My", "The", ... but not an initial such as "A." in "A. Perera"."""
+    return word.group().casefold() in _FUNCTION_WORDS and text[word.end() : word.end() + 1] != "."
 
 
 def _without_function_words(text: str, span: Span) -> Span | None:
     """`span` without "My", "The", ... at its ends; None if nothing else is left."""
     words = list(_WORD_TOKEN.finditer(text, span.start, span.end))
     first, last = 0, len(words)
-    while first < last and words[first].group().casefold() in _FUNCTION_WORDS:
+    while first < last and _is_function_word(text, words[first]):
         first += 1
-    while last > first and words[last - 1].group().casefold() in _FUNCTION_WORDS:
+    while last > first and _is_function_word(text, words[last - 1]):
         last -= 1
     if first == last:
         return None
@@ -192,7 +264,7 @@ class MaskSession:
         if not text.strip():
             return issue_masked_text(text)
         self._numbering.reserve(text)  # a "<PERSON_1>" already in the text keeps its meaning
-        spans = resolve(self._detect(text, full=True), text)
+        spans = self._spans(text, full=True)
         placeholders = []
         for span in spans:  # in text order, so the numbers follow the text
             form = text[span.start : span.end]
@@ -228,7 +300,7 @@ class MaskSession:
             for match in self._literal(form).finditer(text):
                 if not self._allow_listed(text, Span(match.start(), match.end(), kind, layer)):
                     add(kind, match.group(), layer)
-        for span in resolve(self._detect(text, full=False), text):
+        for span in self._spans(text, full=False):
             add(span.kind, text[span.start : span.end], span.layer)
         if found:
             kinds = dict(Counter(leak.kind for leak in found.values()))
@@ -287,10 +359,10 @@ class MaskSession:
             return self._is_product_word(text, span)
         return self._allowlist.covers(text, span)
 
-    def _detect(self, text: str, *, full: bool) -> list[Span]:
-        """The spans of layers 1 to 5 (`full`) or of layers 1, 2 and 5 only (the leak check)."""
+    def _spans(self, text: str, *, full: bool) -> list[Span]:
+        """The spans to mask: layers 1 to 5 (`full`) or layers 1, 2 and 5 only (the leak check)."""
         spans = self._known_spans(text) + self._pattern_spans(text, full=full)
-        return _merge_people(_without_inner_names(spans))
+        return _resolve(text, _merge_overlapping(_cut_back(text, spans)))
 
     def _pattern_spans(self, text: str, *, full: bool) -> list[Span]:
         """Layers 2 and 5, and 3 and 4 when `full`, minus what the allow-list covers."""

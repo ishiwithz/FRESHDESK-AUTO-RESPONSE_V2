@@ -642,3 +642,57 @@ def test_a_code_after_the_amount_does_not_take_the_sentence_full_stop() -> None:
     }
     for text, expected in cases.items():
         assert [text[s.start : s.end] for s in money.find(text)] == expected, text
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("Emp 204560 USD 1,200.50 was paid", ["1,200.50"]),
+        ("Employee 204560 Rs 85,000 was paid", ["85,000"]),
+        ("Emp 204560 Rs 85,000 Rs 85,000 was paid", ["85,000"]),
+        ("Rs 85,000 Rs 90,000", ["85,000", "90,000"]),
+        ("85,000 Rs 90,000 Rs", ["85,000", "90,000"]),
+        ("5000 Tk 3000 Tk 2000", ["5000", "3000"]),
+        ("125,000 LKR USD 1,200", ["125,000", "1,200"]),
+    ],
+)
+def test_amounts_side_by_side_are_each_covered(text: str, values: list[str]) -> None:
+    # "204560 USD" and "USD 1,200.50" overlap; the number after a trailing code must not be lost.
+    spans = money.find(text)
+    for value in values:
+        start = text.index(value)
+        assert covered(spans, start, start + len(value)), (text, value, spans)
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("Salary: 125000\nEmployee No: 4521", "125000"),
+        ("salary is 125000\nEmployees: 12", "125000"),
+        ("born on 12 May 1990\nUSD 1,200.50", "1,200.50"),
+        ("Ref 1990\nUSD 1,200.50", "1,200.50"),
+    ],
+)
+def test_a_line_break_is_not_a_space_between_a_number_and_a_unit_or_code(
+    text: str, value: str
+) -> None:
+    start = text.index(value)
+    assert covered(money.find(text), start, start + len(value)), text
+
+
+def test_a_count_on_the_same_line_is_still_not_money() -> None:
+    assert money.find("salary slips for 120 employees") == []
+    assert money.find("The salary run covers 250 staff") == []
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("salary is 125000 Employee No: 4521", "125000"),
+        ("Salary: 125000 Leave Balance: 5", "125000"),
+        ("basic 85,000 User Name: kasun", "85,000"),
+    ],
+)
+def test_a_label_after_an_amount_is_not_a_count(text: str, value: str) -> None:
+    start = text.index(value)
+    assert covered(money.find(text), start, start + len(value)), text
