@@ -55,8 +55,8 @@ def test_nothing_known_finds_nothing() -> None:
         ("Nimala Perera", ["Perera"]),
         ("xNimal Perera", ["Perera"]),
         ("Nimal Pererasinghe", ["Nimal"]),
-        ("Nimal-Perera", []),
-        ("Nimal Perera-Silva", ["Nimal"]),
+        ("Nimal-Perera", ["Nimal", "Perera"]),
+        ("Nimal Perera-Silva", ["Nimal Perera"]),
     ],
 )
 def test_names_are_word_bounded(text: str, masked: list[str]) -> None:
@@ -419,9 +419,15 @@ def test_punctuation_around_a_word_of_the_name_is_ignored() -> None:
     ]
 
 
-def test_a_word_of_the_name_inside_a_longer_hyphenated_name_is_left_alone() -> None:
-    kv = KnownValues(people=("Nimal Perera",))
-    assert covered("Perera-Silva", kv) == []
+def test_a_hyphen_is_a_boundary_so_a_name_glued_to_a_neighbour_is_found() -> None:
+    kv = KnownValues(people=("Kamal Fernando",), companies=("Teaberry Holdings Pvt Ltd",))
+    text = "Kamal Fernando-HR, HR-Kamal Fernando, Perera-Kamal, Poya-Teaberry Holdings"
+    assert [t for _, t in covered(text, kv)] == [
+        "Kamal Fernando",
+        "Kamal Fernando",
+        "Kamal",
+        "Teaberry Holdings",
+    ]
 
 
 def test_words_of_a_company_are_not_known_on_their_own() -> None:

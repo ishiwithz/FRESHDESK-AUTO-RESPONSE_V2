@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Iterable
-from functools import cache
+from functools import cache, lru_cache
 from typing import TYPE_CHECKING, Any
 
 from kb_core.masking.engine import Kind, Span
@@ -86,6 +86,15 @@ _NOT_NAMES = frozenset(
         "that",
         "my",
         "our",
+        # Shorthand of the support desk, title case: "Tks", "Rgds,", "Pls check", "Fyi".
+        "tks",
+        "thx",
+        "rgds",
+        "regds",
+        "pls",
+        "plz",
+        "inbox",
+        "fyi",
     }
 )
 _NOT_NAME_PHRASE = re.compile(r"(?<!\w)to\s+whom\s+it\s+may\s+concern(?!\w)", re.IGNORECASE)
@@ -200,7 +209,7 @@ def salutations(text: str) -> list[Span]:
     )
 
 
-@cache
+@lru_cache(maxsize=50_000)  # bounded: tickets bring new words all the time
 def _has_vector(part: str) -> bool:
     nlp_engine: Any = analyzer().nlp_engine  # Presidio's spaCy engine; no second model is loaded
     return bool(nlp_engine.nlp[_LANGUAGE].vocab.has_vector(part))

@@ -3,7 +3,8 @@
 A number is digit groups joined by a space, a hyphen or a dot. It starts with:
 * "+" (needs 8 digits): later groups may be single digits ("+94 11 2 345 678"), but a trailing
   single digit is left out ("+94 77 123 4567 5 times");
-* the trunk "0" (needs 9): "077-123 4567", "077.123.4567";
+* the trunk "0" (needs 9): "077-123 4567", "077.123.4567", also right after a number and a hyphen
+  ("1990-0112 345 678");
 * a plain digit group followed by space- or dot-joined groups of 2+ digits (needs 9):
   "94 77 123 4567", "555.123.4567".
 
@@ -24,14 +25,15 @@ VERIFIED = False
 _SEP = r"(?:[ ]{1,2}|[.-]|(?<=\)))"  # two spaces: an invisible mark next to a space
 _PHONE = re.compile(
     rf"""
-    (?<![\w+])(?<!\d[.-])                        # not inside a token, a version or a date
-    (?!\d{{1,2}}[-.]\d{{1,2}}[-.]\d{{4}}(?!\d))  # not a day-month-year date
+    (?<![\w+])                                      # not inside a token
+    (?!\d{{1,2}}[-.]\d{{1,2}}[-.]\d{{4}}(?!\d))    # not a day-month-year date
     (?:
-        \(?\+\d+\)?(?:{_SEP}(?:\(\d+\)|\d{{2,}}|\d(?={_SEP}\d)))*   # +94 77 123 4567
-      | \(?0\d+\)?(?:{_SEP}(?:\(\d+\)|\d{{2,}}))*                  # 077-123 4567, (011) 234 5678
-      | \d+(?:[ .]\d{{2,}})+                                       # 94 77 123 4567
+        (?<!\d[.-])\(?\+\d+\)?(?:{_SEP}(?:\(\d+\)|\d{{2,}}|\d(?={_SEP}\d)))*   # +94 77 123 4567
+      | (?<!\d[.-])\(?0\d+\)?(?:{_SEP}(?:\(\d+\)|\d{{2,}}))*                  # 077-123 4567
+      | \(?0\d+\)?(?:[ ]{{1,2}}\d{{2,}})+                          # 0112 345 678, after 1990-
+      | (?<!\d[.-])\d+(?:[ .]\d{{2,}})+                              # 94 77 123 4567
     )
-    (?!\d|:\d)                                   # a time such as 14:30 is not part of the number
+    (?!\d|:\d\d(?!\d))   # not a time such as 14:30
     """,
     re.VERBOSE,
 )

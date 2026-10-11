@@ -53,6 +53,14 @@ PLANTED: list[tuple[str, list[str]]] = [
     ("077-123 4567", ["123 4567"]),
     ("Emp 204560", ["204560"]),
     ("Employee No: 4521", ["4521"]),
+    ("0112 345 678", ["345 678"]),
+    ("5000 Tk", ["5000"]),
+    ("125,000 LKR", ["125,000"]),
+    ("85,000 Rs", ["85,000"]),
+    ("123456789012", ["123456789012"]),
+    ("123456789V", ["123456789V"]),
+    ("Hi-Kamal Fernando", ["Kamal", "Fernando"]),
+    ("Kamal Fernando-HR", ["Kamal", "Fernando"]),
 ]
 
 FILLER = [
@@ -80,6 +88,8 @@ FILLER = [
     "<PERSON_1>",
 ]
 SEPARATORS = [" ", " ", " ", "\n", "\n\n", ", ", " - ", " / "]
+# Punctuation with no space around it ("call.0771234567", "Welikala,5000 Tk", "x-Kamal Fernando").
+GLUE = [".", ",", "-", ":", ";", "(", ")", '"', "'", chr(0x2013), "\n- ", "\n> "]
 
 
 def compose(rng: random.Random) -> tuple[str, list[str]]:
@@ -92,7 +102,12 @@ def compose(rng: random.Random) -> tuple[str, list[str]]:
         else:
             text = rng.choice(FILLER)
         pieces.append(text)
-        pieces.append(rng.choice(SEPARATORS))
+        pieces.append(rng.choice(GLUE if rng.random() < 0.35 else SEPARATORS))
+    # A full stop or hyphen glued to an address is read as part of it ("a@x.example-b@x.example" is
+    # one address and a half, a known limitation of the e-mail pattern); use a space there.
+    for i in range(1, len(pieces) - 1, 2):
+        if pieces[i] in {".", "-"} and ("@" in pieces[i - 1] or "@" in pieces[i + 1]):
+            pieces[i] = " "
     return "".join(pieces[:-1]), values
 
 

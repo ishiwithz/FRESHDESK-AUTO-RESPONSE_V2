@@ -3,12 +3,13 @@
 * Currency symbol (Rs, Tk, Rp, Rf, the peso sign, $ alone or after up to two letters as in US$
   A$ S$ B$) then ANY number: "Rs 50", "$5", "US$ 1,200", "Rs. 85,000/-". Rs and Tk match in any
   case ("RS 232", "TK 421"); Rf and Rp only as written, so "rf 100 mhz" is text.
-* Between a number and the unit or currency code after it only a space or tab may stand, never a
-  line break ("Salary: 125000" then "Employee No:" on the next line is not a count).
+* Between a number and a unit after it ("125000 employees") only a space or tab may stand, never a
+  line break: "Salary: 125000" then "Employee No:" on the next line is not a count. A currency
+  code after the number may sit on the next line ("85,000" then "LKR").
 * Currency code (LKR, BDT, BND, PHP, IDR, MVR, USD) then a number with thousands separators or at
   least three digits, so "PHP 8.1" is not money. A code after the number also counts ("125,000 LKR";
   not PHP, as in "100 PHP files"); so do Tk and Rs after it ("5000 Tk", "85,000 Rs."), unless a
-  serial-port style "-232" follows.
+  serial-port style "-232" follows Rs ("115200 RS-232").
 * Pay word (salary, basic, allowance, net pay, gross, bonus, pay, wage(s), OT/overtime amount) then
   an amount of three or more digits or with thousands separators. When only filler words
   (is, of, was ...) sit between them the span includes the pay word ("salary is 125000"); when up to
@@ -62,7 +63,7 @@ _PAY_WORD = (
 
 def _pay_amount(number: str) -> str:
     """`number` that is not a year and is not followed by a unit or more digits."""
-    return rf"{_NOT_A_YEAR}{number}(?!\d|[.,]\d|[ \t]?{_UNIT}){_SUFFIX}"
+    return rf"{_NOT_A_YEAR}{number}(?!\d|[.,]\d{{1,2}}(?!\d)|[ \t]?{_UNIT}){_SUFFIX}"
 
 
 _CODE_WORD = (  # "pay element 1001", "salary error 404", "pay slip 12345": a code, not an amount
@@ -88,9 +89,7 @@ _CURRENCY_FIRST = (
     rf"(?<![\w$₱])(?:{_SYMBOL}\s{{0,2}}{_ANY_NUMBER}|{_CODE}\s{{0,2}}{_NUMBER}){_SUFFIX}"
 )
 # "125,000 LKR", "5000 Tk", "85,000 Rs." (only Rs keeps its dot); not "115200 RS-232"
-_CURRENCY_LAST = (
-    rf"(?<![\w.,]){_NUMBER}[ \t]?(?:(?:LKR|BDT|BND|IDR|MVR|USD|Tk)\b(?!-?\d)|Rs\b(?!-?\d)\.?)"
-)
+_CURRENCY_LAST = rf"(?<!\d){_NUMBER}\s?(?:(?:LKR|BDT|BND|IDR|MVR|USD|Tk)\b|Rs\b(?!-?\d)\.?)"
 _AMOUNT = re.compile(
     f"{_PAY_NEAR}|{_PAY_FAR}|{_PAY_FAR_FORMATTED}|{_CURRENCY_FIRST}|{_CURRENCY_LAST}",
     re.IGNORECASE,

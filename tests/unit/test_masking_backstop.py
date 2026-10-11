@@ -189,3 +189,24 @@ def test_ordinary_support_sentences_have_no_backstop_span(text: str) -> None:
     masker_terms = Allowlist.from_terms(file_terms())
     spans = [s for s in names.unknown_words(text) if not masker_terms.covers(text, s)]
     assert [text[s.start : s.end] for s in spans] == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Tks for the update",
+        "Thx, the report works",
+        "Rgds, the team",
+        "Regds, the team",
+        "Pls check the roster",
+        "Plz check the roster",
+        "Inbox is full again",
+        "Fyi the roster changed",
+    ],
+)
+def test_common_shorthand_is_not_taken_for_a_name(text: str) -> None:
+    assert names.unknown_words(text) == []
+
+
+def test_the_word_cache_is_bounded() -> None:
+    assert names._has_vector.cache_info().maxsize == 50_000

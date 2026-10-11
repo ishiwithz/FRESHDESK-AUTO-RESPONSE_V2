@@ -696,3 +696,53 @@ def test_a_count_on_the_same_line_is_still_not_money() -> None:
 def test_a_label_after_an_amount_is_not_a_count(text: str, value: str) -> None:
     start = text.index(value)
     assert covered(money.find(text), start, start + len(value)), text
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("call5000 Tk now", "5000"),
+        ("Welikala,5000 Tk now", "5000"),
+        ("ref.125,000 LKR now", "125,000"),
+        ("Tk.85,000 Rs now", "85,000"),
+        ("x;5000 Tk now", "5000"),
+        ("Employee No: 4521.125,000 LKR now", "125,000"),
+        ("85,000\nLKR", "85,000"),
+        ("1,25,000\nRs", "1,25,000"),
+        ("204560\nUSD", "204560"),
+    ],
+)
+def test_an_amount_before_its_currency_code_is_found_after_punctuation_or_a_line_break(
+    text: str, value: str
+) -> None:
+    start = text.index(value)
+    assert covered(money.find(text), start, start + len(value)), text
+
+
+LANDLINE = "0112 345 678"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"DOB: 1990-05-12.{LANDLINE}",
+        f"DOB: 1990-05-12-{LANDLINE}",
+        f"Date of Birth: 12 May 1990-{LANDLINE}",
+        f"DOB: 5 June 1990\u2013{LANDLINE}",
+        f"born on 12 May 1990-{LANDLINE}",
+        f"DOB: 05/06/1990-{LANDLINE}",
+        f"salary is 125000-{LANDLINE}",
+        f"USD 1,200.50-{LANDLINE}",
+        f"Emp 204560-{LANDLINE}",
+        f"Employee No: 4521\u2013{LANDLINE}",
+        f"123456789012-{LANDLINE}",
+        f"{LANDLINE}:077-123 4567",
+        f"{LANDLINE}:5000 Tk",
+        f"{LANDLINE}:123456789012",
+    ],
+)
+def test_a_landline_is_found_when_glued_to_other_numbers_by_punctuation(text: str) -> None:
+    start = text.index(LANDLINE)
+    found = [s for module in ALL_MODULES for s in module.find(text)]
+    digits = [i for i in range(start, start + len(LANDLINE)) if text[i].isdigit()]
+    assert all(any(s.start <= i < s.end for s in found) for i in digits), text

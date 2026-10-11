@@ -588,3 +588,57 @@ def test_a_detection_that_touches_a_literal_placeholder_is_cut_not_dropped() -> 
     s = PiiMasker(Allowlist.from_terms([])).session()
     out = s.mask("<PERSON_1>Rs 85,000 and 85,000 Rs<EMAIL_2>").text
     assert "85,000" not in out
+
+
+# cost: many addresses on a known company's domain (re-review 2, I1)
+
+
+def test_many_addresses_on_a_known_companys_domain_are_masked_quickly() -> None:
+    text = "\n".join(f"user{n}@acmelanka.example" for n in range(700))
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(companies=("Acmelanka",)))
+    start = time.process_time()
+    out = s.mask(text).text
+    assert time.process_time() - start < 3
+    assert "acmelanka" not in out and out.count("<EMAIL_") == 700 and "<COMPANY_" not in out
+
+
+def test_many_addresses_with_names_around_them_are_masked_quickly() -> None:
+    lines = (
+        f"Hi Kamal Fernando, user{n}@acmelanka.example Zephyrix 077-123 4567" for n in range(250)
+    )
+    s = PiiMasker(Allowlist.from_terms([])).session(
+        KnownValues(people=("Kamal Fernando",), companies=("Acmelanka", "Zephyrix"))
+    )
+    start = time.process_time()
+    out = s.mask("\n".join(lines)).text
+    assert time.process_time() - start < 3
+    assert "Kamal" not in out and "Zephyrix" not in out and "acmelanka" not in out
+
+
+# a known name glued to a neighbour by a hyphen (re-review 2)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Kamal Fernando-HR",
+        "HR-Kamal Fernando",
+        "Hi-Kamal Fernando",
+        "x-Kamal Fernando.pdf",
+        "Payslip-Kamal Fernando-March",
+        "Re:Leave-Kamal",
+        "Regards-Kamal",
+    ],
+)
+def test_a_known_name_glued_to_a_neighbour_by_a_hyphen_is_masked(text: str) -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("Kamal Fernando",)))
+    out = s.mask(text).text
+    assert "Kamal" not in out and "Fernando" not in out
+
+
+def test_a_known_company_glued_by_a_hyphen_is_masked() -> None:
+    s = PiiMasker(Allowlist.from_terms([])).session(
+        KnownValues(companies=("Teaberry Holdings Pvt Ltd",))
+    )
+    out = s.mask("Poya-Teaberry Holdings Pvt Ltd and Teaberry Holdings-Poya").text
+    assert "Teaberry" not in out and "Holdings" not in out

@@ -26,8 +26,9 @@ import logging
 import re
 import string
 import threading
+from bisect import bisect_left, bisect_right
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -77,60 +78,40 @@ def _kinds(spans: Sequence[Span]) -> dict[str, int]:
     return dict(Counter(span.kind for span in spans))
 
 
-def _contains_longer(outer: Span, inner: Span) -> bool:
-    return (
-        outer.start <= inner.start
-        and inner.end <= outer.end
-        and outer.end - outer.start > inner.end - inner.start
-    )
+class _Ranges:
+    """Ranges kept sorted and apart, with a fast lookup of the ones that touch a given span."""
+
+    def __init__(self, ranges: Iterable[tuple[int, int]] = ()) -> None:
+        merged: list[tuple[int, int]] = []
+        for start, end in sorted(ranges):
+            if merged and start < merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        self._starts = [start for start, _ in merged]
+        self._ends = [end for _, end in merged]
+
+    def touching(self, start: int, end: int) -> list[tuple[int, int]]:
+        """The ranges that overlap [start, end), in order."""
+        low = bisect_right(self._ends, start)
+        high = bisect_left(self._starts, end)
+        return list(zip(self._starts[low:high], self._ends[low:high], strict=True))
+
+    def add(self, start: int, end: int) -> None:
+        """Add a range that touches none of the others."""
+        i = bisect_left(self._starts, start)
+        self._starts.insert(i, start)
+        self._ends.insert(i, end)
 
 
-def _winners(text: str, spans: Sequence[Span]) -> list[Span]:
-    """The spans to mask: the lower layer wins, then the longer span, then the earlier one.
-
-    Unlike `engine.resolve`, a span that loses to a winner on a partial overlap, or touches a
-    literal placeholder, is not dropped whole: the part nothing else covers is kept (cut to its
-    words), so no digit or letter of it is left in clear.
-    """
-    placeholders = [m.span() for m in PLACEHOLDER_RE.finditer(text)]
-    kept: list[Span] = []
-    for span in sorted(spans, key=lambda s: (s.layer, s.start - s.end, s.start, s.kind)):
-        blocked = sorted(placeholders + [(k.start, k.end) for k in kept])
-        kept.extend(_outside(text, span, blocked))
-    return sorted(kept, key=lambda s: (s.start, s.end))
-
-
-def _resolve(text: str, spans: list[Span]) -> list[Span]:
-    """`_winners`, except that known names step aside for a longer detection around them.
-
-    A known person or company (layer 1) inside an e-mail address, a date of birth, an amount, ...
-    would win and cut the longer span into pieces ("kasun.perera@" and ".example" around a
-    company). The names yield when that span then survives whole; if it would not survive anyway
-    (it touches a literal placeholder, say), they stay.
-    """
-    kept = _winners(text, spans)
-    for outer in [o for o in spans if o.kind not in _NAME_KINDS and o not in kept]:
-        inside = [
-            s for s in kept if s.layer == 1 and s.kind in _NAME_KINDS and _contains_longer(outer, s)
-        ]
-        if not inside:
-            continue
-        without = [s for s in spans if s not in inside]
-        trial = _winners(text, without)
-        if outer in trial:
-            spans, kept = without, trial
-    return kept
-
-
-def _outside(text: str, span: Span, blocked: Sequence[tuple[int, int]]) -> list[Span]:
-    """The parts of `span` that touch none of the (sorted) blocked ranges, cut to their words."""
-    if not any(start < span.end and span.start < end for start, end in blocked):
+def _outside(text: str, span: Span, blocked: _Ranges) -> list[Span]:
+    """The parts of `span` that touch none of the blocked ranges, each cut to its words."""
+    touching = blocked.touching(span.start, span.end)
+    if not touching:
         return [span]
     parts = []
     cursor = span.start
-    for start, end in blocked:
-        if end <= cursor or start >= span.end:
-            continue
+    for start, end in touching:
         if start > cursor:
             parts.append((cursor, start))
         cursor = max(cursor, end)
@@ -144,13 +125,85 @@ def _outside(text: str, span: Span, blocked: Sequence[tuple[int, int]]) -> list[
     return cut
 
 
+def _contains_longer(outer: Span, inner: Span) -> bool:
+    return (
+        outer.start <= inner.start
+        and inner.end <= outer.end
+        and outer.end - outer.start > inner.end - inner.start
+    )
+
+
+def _winners(
+    text: str, spans: Sequence[Span], placeholders: Iterable[tuple[int, int]]
+) -> list[Span]:
+    """The spans to mask: the lower layer wins, then the longer span, then the earlier one.
+
+    Unlike `engine.resolve`, a span that loses to a winner on a partial overlap, or touches a
+    literal placeholder, is not dropped whole: the part nothing else covers is kept (cut to its
+    words), so no digit or letter of it is left in clear.
+    """
+    blocked = _Ranges(placeholders)
+    kept: list[Span] = []
+    for span in sorted(spans, key=lambda s: (s.layer, s.start - s.end, s.start, s.kind)):
+        for piece in _outside(text, span, blocked):
+            blocked.add(piece.start, piece.end)
+            kept.append(piece)
+    return sorted(kept, key=lambda s: (s.start, s.end))
+
+
+def _clusters(spans: Sequence[Span]) -> list[list[Span]]:
+    """The spans in groups that overlap each other; spans of different groups never interact."""
+    groups: list[list[Span]] = []
+    reach = -1
+    for span in sorted(spans, key=lambda s: (s.start, s.end)):
+        if groups and span.start < reach:
+            groups[-1].append(span)
+            reach = max(reach, span.end)
+        else:
+            groups.append([span])
+            reach = span.end
+    return groups
+
+
+def _settle(text: str, spans: list[Span], placeholders: Iterable[tuple[int, int]]) -> list[Span]:
+    """`_winners` for one group of overlapping spans, with known names yielding when it helps.
+
+    A known person or company (layer 1) inside an e-mail address, a date of birth, an amount, ...
+    would win and cut the longer span into pieces ("kasun.perera@" and ".example" around a
+    company). The names yield when that span then survives whole; if it would not survive anyway
+    (it touches a literal placeholder, say), they stay.
+    """
+    kept = _winners(text, spans, placeholders)
+    for outer in [o for o in spans if o.kind not in _NAME_KINDS and o not in kept]:
+        inside = [
+            s for s in kept if s.layer == 1 and s.kind in _NAME_KINDS and _contains_longer(outer, s)
+        ]
+        if not inside:
+            continue
+        without = [s for s in spans if s not in inside]
+        trial = _winners(text, without, placeholders)
+        if outer in trial:
+            spans, kept = without, trial
+    return kept
+
+
+def _resolve(text: str, spans: list[Span]) -> list[Span]:
+    """The spans to mask, decided group by group (a text with 700 addresses has 700 groups)."""
+    literal = _Ranges(m.span() for m in PLACEHOLDER_RE.finditer(text))
+    kept: list[Span] = []
+    for group in _clusters(spans):
+        start, end = min(s.start for s in group), max(s.end for s in group)
+        kept.extend(_settle(text, group, literal.touching(start, end)))
+    return kept
+
+
 def _cut_back(text: str, spans: list[Span]) -> list[Span]:
     """Cut every name the model found back so it touches no other detection or placeholder.
 
     Presidio often runs a name on into the next word ("Kamal Fernando\nDOB"). Left as it is, that
     span would overlap the date of birth, and one of the two would be dropped whole by `resolve`.
     """
-    blocked = sorted(
+    blocked = _Ranges(
         [(s.start, s.end) for s in spans if s.kind != "PERSON"]
         + [m.span() for m in PLACEHOLDER_RE.finditer(text)]
     )

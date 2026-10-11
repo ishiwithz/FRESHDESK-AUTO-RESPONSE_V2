@@ -62,12 +62,15 @@ def _tidy(value: str) -> str:
 
 
 def _edges(value: str, kind: Kind) -> tuple[str, str]:
-    """Lookarounds that keep a value from matching inside a longer word, name or address."""
+    """Lookarounds that keep a value from matching inside a longer word or address.
+
+    A hyphen is a boundary: "Hi-Kamal Fernando" and "Kamal Fernando-HR" are the name, and a
+    hyphenated surname is masked up to the hyphen rather than left in clear whole.
+    """
     if kind == "EMAIL":
         return r"(?<![\w.%+-])", r"(?![\w-]|\.\w)"
-    stop = r"\w" if kind == "PHONE" else r"[\w-]"  # a hyphen joins names: "Perera-Silva"
-    before = rf"(?<!{stop})" if re.match(r"\w", value) else ""
-    after = rf"(?!{stop})" if re.search(r"\w$", value) else ""
+    before = r"(?<!\w)" if re.match(r"\w", value) else ""
+    after = r"(?!\w)" if re.search(r"\w$", value) else ""
     return before, after
 
 
