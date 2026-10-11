@@ -178,6 +178,7 @@ EDGE_NEAR_MISS = [
     "Bonus scheme 305",
     "Allowance head 105",
     "Gross salary report for 150 users",
+    "baud 115200 RS-232",
     "rf 100 mhz",
     "rp 200 ohms",
 ]
@@ -589,3 +590,48 @@ def test_normalise_never_changes_the_length() -> None:
     assert len(_text.normalise(every_key)) == len(every_key)
     mixed = "a\u00a0b\u200ec\u00add\uff0de\r\nf\u2013g"
     assert len(_text.normalise(mixed)) == len(mixed)
+
+
+def test_a_grouped_amount_after_a_code_word_is_money_a_bare_run_is_not() -> None:
+    cases = {
+        "Salary slip shows 85,000": ["85,000"],
+        "The pay slip for March shows 85,000": ["85,000"],
+        "Net pay on the slip is 98,500": ["98,500"],
+        "salary structure 85,000": ["85,000"],
+        "Pay slip 85,000": ["85,000"],
+        "The salary in this case is 85,000": ["85,000"],
+        "Salary slip: Rs 85,000": ["Rs 85,000"],
+        "Pay slip 12345": [],
+        "Salary page gives error 404": [],
+        "salary ticket 12345": [],
+        "Pay component 1001": [],
+        "Pay slips emailed to 1,200 staff": [],
+    }
+    for text, expected in cases.items():
+        assert [text[s.start : s.end] for s in money.find(text)] == expected, text
+
+
+def test_a_second_amount_after_a_pay_word_amount_is_masked_too() -> None:
+    cases = {
+        "My salary slip shows 85,000.00 but should be 90,000.00": ["85,000.00", "90,000.00"],
+        "salary is 85,000 but should be 90,000 and then 95,000.50": [
+            "salary is 85,000",
+            "90,000",
+            "95,000.50",
+        ],
+        "salary is 85,000. Total 1,234,567 items": ["salary is 85,000"],
+        "salary 85,000 and 12345 tickets": ["salary 85,000"],
+    }
+    for text, expected in cases.items():
+        assert [text[s.start : s.end] for s in money.find(text)] == expected, text
+
+
+def test_a_code_after_the_amount_does_not_take_the_sentence_full_stop() -> None:
+    cases = {
+        "Total 125,000 LKR.": ["125,000 LKR"],
+        "Total 5000 Tk.": ["5000 Tk"],
+        "Total 85,000 Rs.": ["85,000 Rs."],
+        "baud 115200 RS-232 and 9600 RS-485": [],
+    }
+    for text, expected in cases.items():
+        assert [text[s.start : s.end] for s in money.find(text)] == expected, text
