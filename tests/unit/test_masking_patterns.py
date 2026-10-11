@@ -147,6 +147,9 @@ EDGE_NEAR_MISS = [
     "gross to net grade 300 fails",
     "leave 01.10.2026-05.10.2026",
     "leave 2026-10-06-2026-10-07",
+    "error 0x80070005",
+    "error 0X1F2E3D4C5B",
+    "address 0x1234567890AB",
 ]
 
 # The same kinds of value written the way mail clients write them: no-break and other Unicode
@@ -490,3 +493,8 @@ def test_hex_codes_are_not_ids_but_dotted_digit_groups_of_12_digits_are() -> Non
     assert id_code.find("error 0x80070005 and 0XDEADBEEF12345") == []
     text = "NPWP 12.345.678.9.012.345 and build 10.0.19045.3693 on 192.168.100.200"
     assert [text[s.start : s.end] for s in id_code.find(text)] == ["12.345.678.9.012.345"]
+
+
+def test_the_catch_all_skips_hex_values_but_not_other_digit_runs() -> None:
+    text = "Error 0x80070005 and 0X1234567890AB for ref 12345678, not A0x87654321."
+    assert [text[s.start : s.end] for s in long_number.find(text)] == ["12345678", "87654321"]
