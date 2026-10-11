@@ -5,6 +5,8 @@ then 2b (owner, 2026-10-09).
 **Delivery 1** (owner, 2026-10-10) = Phase 2 + Phase 3 on the machine's PostgreSQL, run natively with `uv`;
 Phase 2b is deferred as a later improvement (decisions 35–38). The spec is `docs/design.md`;
 rules are in `CLAUDE.md`.
+**Demo order:** Phases 2 and 3 are done, so `search` works on the real guides. Phase 4 (ticket ingestor)
+and Phase 2b (admin UI) are on hold; the reply assistant is built next.
 
 ## How each phase runs
 1. Write the phase's implementation plan (`docs/superpowers/plans/`); the owner approves it.
@@ -41,13 +43,14 @@ skipping, heading detection confirmed by the TOC, splitting rules (§4.3), speci
 header/footer text in any chunk. `search` CLI output that is easy to read (rank, score, heading path,
 first 200 chars).
 
-## Phase 3 — Masking
+## Phase 3 — Masking — done (2026-10-11)
 `kb_core/masking/` with the five layers (§6), numbered placeholders, `MaskedText` type, allow-list
 (auto-built from guide headings and bold UI terms + `allowlist.txt`), one module per common pattern
 (email, phone, ID-like code, money, date of birth) marked `verified=False`. Country-specific formats
 (spec §6 table) are deferred until the owner asks (decision 33). `MaskedText` already exists (Phase 1);
-Phase 3 replaces the refusing default masker. Unit tests for every pattern (positives and near-misses) and a synthetic leak
-test (fail if any fake name/ID/salary survives). Wire the leak check helper for LLM output.
+Phase 3 replaced the refusing default masker: `search()` masks every query for real (decision 73).
+Unit tests for every pattern (positives and near-misses) and a synthetic leak test (fail if any fake
+name/ID/salary survives). Wire the leak check helper for LLM output.
 
 ## Phase 4 — Ticket ingestor
 GET-only Freshdesk client with token bucket, 429 Retry-After, tenacity retries, call audit log. Daily

@@ -34,7 +34,7 @@ Delivery 1 runs natively against the machine's PostgreSQL (see `scripts/README.m
 - Fresh database (once): `powershell -ExecutionPolicy Bypass -File scripts/setup_database.ps1`
 - Later migrations: `uv run alembic upgrade head`
 - Guides now: `uv run python -m guide_ingestor scan` · scheduled: `uv run python -m guide_ingestor serve`
-- Search: `uv run python -m guide_ingestor search "leave balance not showing" --company 42` (needs Phase 3 masking)
+- Search: `uv run python -m guide_ingestor search "leave balance not showing" --company 42`
 - Tickets for a day: `uv run python -m ticket_ingestor sync --date 2026-10-06` (Phase 4)
 - One ticket, no writes: `uv run python -m ticket_ingestor ticket 12345 --dry-run` (Phase 4)
 - Test database: `docker compose up -d postgres` (127.0.0.1:5433, throwaway)

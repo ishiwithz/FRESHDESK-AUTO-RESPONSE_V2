@@ -179,6 +179,9 @@ def search(
         with closing(connect(s.database_url, autocommit=True)) as conn:
             result = search_kb(text, company, module, conn=conn, ai=ai, settings=s)
     except MaskingUnavailableError:
-        typer.echo("Search needs personal-data masking, which arrives in Phase 3.", err=True)
+        typer.echo(
+            "Search needs the spaCy model en_core_web_lg for masking; run `uv sync` to install it.",
+            err=True,
+        )
         raise typer.Exit(2) from None
     typer.echo(format_results(result))

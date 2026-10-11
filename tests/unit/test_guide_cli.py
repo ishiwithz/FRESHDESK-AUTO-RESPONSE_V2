@@ -6,18 +6,21 @@ import logging
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
+from uuid import uuid4
 
 import psycopg
 import pytest
 from typer.testing import CliRunner
 
 import guide_ingestor.cli as cli
+import kb_core.search as search_module
 from guide_ingestor.naming import DuplicateGuideError
 from guide_ingestor.scan import MassRemovalError, Rebuild, ScanSummary, UnknownModuleError
 from kb_core.ai import AIRetryableError, ModelCheckError
 from kb_core.config import MissingSettingError, Settings
 from kb_core.masking import MaskingUnavailableError
-from kb_core.search import SearchResult
+from kb_core.masking.masker import clear_masker_cache
+from kb_core.search import Hit, SearchResult
 from tests.support.fake_ai import FakeAI
 
 runner = CliRunner()
@@ -337,16 +340,62 @@ def test_search_prints_results_and_passes_its_arguments(
     conn.close.assert_called_once_with()
 
 
-def test_search_explains_the_masking_gate(wired: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_search_masks_with_the_real_masker_and_prints_the_results(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn = Mock()
+    conn.execute.return_value = []  # no guides in the database: the allow-list is the file only
+    monkeypatch.setattr(cli, "connect", Connections(conn))
+    ai = FakeAI()
+    monkeypatch.setattr(cli, "get_ai_client", lambda s: ai)
+    hit = Hit(
+        chunk_id=uuid4(),
+        document_id=uuid4(),
+        source_id="HBS-HRM-ABS-UGD.pdf",
+        title="Absence",
+        heading_path="Absence > Leave Balance",
+        chunk_type="section",
+        content="Open Leave Balance to see the days left.",
+        score=0.0328,
+        images=(),
+        closed_at=None,
+        company_id=None,
+    )
+    searched: list[str] = []
+
+    def fake_run(conn: Any, qvec: Any, text: str, *args: Any, **kwargs: Any) -> SearchResult:
+        searched.append(text)
+        return SearchResult([hit], [])
+
+    monkeypatch.setattr(search_module, "_run", fake_run)
+    clear_masker_cache()
+    try:
+        result = runner.invoke(cli.app, ["search", "jane@example.com cannot see leave balance"])
+    finally:
+        clear_masker_cache()
+
+    assert result.exit_code == 0, result.output
+    assert "Absence > Leave Balance  [hybrid]" in result.stdout
+    assert "jane@example.com" not in result.stdout
+    assert [m.text for m in ai.embed_masked_inputs] == ["<EMAIL_1> cannot see leave balance"]
+    assert searched == ["<EMAIL_1> cannot see leave balance"]
+    assert ai.embed_text_inputs == []
+
+
+def test_search_explains_a_missing_spacy_model(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(cli, "connect", Connections(Mock()))
 
-    def gated(*args: Any, **kwargs: Any) -> SearchResult:
-        raise MaskingUnavailableError("masking not built")
+    def unavailable(*args: Any, **kwargs: Any) -> SearchResult:
+        raise MaskingUnavailableError("The spaCy model en_core_web_lg is not installed")
 
-    monkeypatch.setattr(cli, "search_kb", gated)
+    monkeypatch.setattr(cli, "search_kb", unavailable)
 
     result = runner.invoke(cli.app, ["search", "leave balance"])
 
     assert result.exit_code == 2
-    assert result.stderr == "Search needs personal-data masking, which arrives in Phase 3.\n"
+    assert result.stderr == (
+        "Search needs the spaCy model en_core_web_lg for masking; run `uv sync` to install it.\n"
+    )
     assert result.stdout == ""

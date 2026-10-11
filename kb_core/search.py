@@ -18,7 +18,8 @@ import psycopg
 from kb_core.ai import AIClient, get_ai_client
 from kb_core.config import Settings, get_settings
 from kb_core.db import connect
-from kb_core.masking import Masker, default_masker
+from kb_core.masking import Masker, get_masker
+from kb_core.masking.engine import PLACEHOLDER_RE
 from kb_core.text import normalise_typography
 
 RRF_K = 60
@@ -132,10 +133,11 @@ _LOOSE_DASH = re.compile(r"(?<!\w)-+|-+(?!\w)")
 def clean_fts_text(text: str) -> str:
     """Make ticket text safe for websearch_to_tsquery (full-text input only).
 
+    Placeholders such as `<PERSON_1>` go: they stand for personal values and match no guide text.
     Dashes outside words would be read as NOT and double quotes as phrases; neither is
     meant in ticket text, so dashes become spaces and quotes go. Hyphens inside words stay.
     """
-    return _LOOSE_DASH.sub(" ", text.replace('"', ""))
+    return _LOOSE_DASH.sub(" ", PLACEHOLDER_RE.sub(" ", text).replace('"', ""))
 
 
 _TSQUERY_SQL = "SELECT replace(websearch_to_tsquery('english', %(t)s)::text, ' & ', ' | ') AS q"
@@ -366,16 +368,22 @@ def search(
     masker: Masker | None = None,
     settings: Settings | None = None,
 ) -> SearchResult:
-    """Search guides and past tickets for text from a new ticket."""
+    """Search guides and past tickets for text from a new ticket.
+
+    The text is masked before it reaches the AI client or the database (hard rule 2). Without a
+    `masker` the real one is used: its allow-list holds the terms of the guides in `conn`, and the
+    company's client patterns apply.
+    """
     if not ticket_text.strip():
         return SearchResult([], [])
     cfg = settings or get_settings()
-    masked = (masker or default_masker()).mask(ticket_text)
-    client = ai or get_ai_client(cfg)
-    qvec = np.asarray(client.embed_masked([masked])[0], dtype=np.float32)
     own = conn is None
     db = conn if conn is not None else connect()
     try:
+        active = masker or get_masker(db, settings=cfg).session(company_id=company_id)
+        masked = active.mask(ticket_text)
+        client = ai or get_ai_client(cfg)
+        qvec = np.asarray(client.embed_masked([masked])[0], dtype=np.float32)
         module = module_code.strip().upper() if module_code else None
         return _run(
             db,

@@ -315,7 +315,8 @@ Layers, in order:
 
 Placeholders numbered and consistent within one ticket: `<PERSON_1>`, `<EMAIL_1>`, `<PHONE_1>`,
 `<NATIONAL_ID_1>`, `<EMPLOYEE_ID_1>`, `<AMOUNT_1>`, `<COMPANY_1>`, `<DOB_1>`, `<NUMBER_1>`.
-Mapping is not stored (one-way).
+The mapping is never stored, logged or sent; a `MaskSession` keeps it in memory for the length of one
+ticket only, so a draft reply can be unmasked locally (decision 67).
 
 **Allow-list** (never masked): PeoplesHR module names, screen names and field labels — built automatically
 from guide headings and bold UI terms, plus a hand-kept `allowlist.txt`.
