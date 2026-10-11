@@ -1,8 +1,8 @@
 """Text helper shared by the pattern modules.
 
-Mail clients write "Rs.<no-break space>85,000" and "077<en dash>123 4567". `normalise` swaps those
-look-alikes for the ASCII character one for one, so a regex written for ASCII also fits them and the
-offsets it finds are valid in the original text.
+Mail clients write "Rs.<no-break space>85,000", "077<en dash>123 4567" and "D<curly quote>Silva".
+`normalise` swaps those look-alikes for the ASCII character one for one, so a regex written for
+ASCII also fits them and the offsets it finds are valid in the original text.
 """
 
 _SPACES = (
@@ -14,11 +14,18 @@ _SPACES = (
 _DIRECTION_MARKS = "\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
 _DASHES = "\u00ad\u2010\u2011\u2012\u2013\u2014\u2015\u2212\uff0d"  # soft and fullwidth hyphens too
 
-_TABLE = {ord(c): " " for c in _SPACES + _DIRECTION_MARKS} | {ord(c): "-" for c in _DASHES}
+# Curly and modifier apostrophes (Word and Outlook "smart quotes"): O'Neil, D'Silva.
+_APOSTROPHES = "\u2019\u2018\u02bc"
+
+_TABLE = (
+    {ord(c): " " for c in _SPACES + _DIRECTION_MARKS}
+    | {ord(c): "-" for c in _DASHES}
+    | {ord(c): "'" for c in _APOSTROPHES}
+)
 
 
 def normalise(text: str) -> str:
-    """`text` with Unicode spaces as " " and Unicode dashes as "-"; always the same length.
+    """`text` with Unicode spaces as " ", dashes as "-", curly apostrophes as "'"; same length.
 
     Line breaks stay as they are: the patterns match white space with the regex class for it,
     which already includes CR and LF, so CRLF needs no change.

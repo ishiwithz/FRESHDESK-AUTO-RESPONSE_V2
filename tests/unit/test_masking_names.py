@@ -5,12 +5,17 @@ on what spaCy happens to predict. Only the cases that go through `names.find` do
 """
 
 import logging
+import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from kb_core.masking import names
 from kb_core.masking.engine import Span
 from kb_core.masking.types import MaskingUnavailableError
+
+REPO = Path(__file__).resolve().parents[2]
 
 pytestmark = pytest.mark.usefixtures("name_analyzer")
 
@@ -251,6 +256,28 @@ def test_a_missing_model_is_an_error_not_a_download(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(spacy.util, "is_package", lambda name: False)
     with pytest.raises(MaskingUnavailableError, match="en_core_web_lg"):
         names.analyzer.__wrapped__()
+
+
+def test_a_fresh_process_prints_nothing_while_it_loads_presidio() -> None:
+    """Presidio logs at import time, so the level must be set before the import (info is on)."""
+    code = (
+        "import logging, sys\n"
+        "logging.basicConfig(level=logging.INFO)\n"
+        "from kb_core.masking import names\n"
+        "assert 'presidio_analyzer' not in sys.modules\n"
+        "names.analyzer()\n"
+        "assert 'presidio_analyzer' in sys.modules\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert (done.stdout, done.stderr) == ("", "")
 
 
 def test_presidio_logging_is_turned_down() -> None:

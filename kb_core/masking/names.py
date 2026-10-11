@@ -54,6 +54,7 @@ _NOT_NAME_PHRASE = re.compile(r"(?<!\w)to\s+whom\s+it\s+may\s+concern(?!\w)", re
 _WORDS = re.compile(r"[^\W\d_]+")
 
 _MODEL = "en_core_web_lg"
+_NOISY_LOGGERS = ("presidio-analyzer", "spacy")
 _LANGUAGE = "en"
 
 _LETTER = r"[^\W\d_]"
@@ -76,6 +77,9 @@ _CLOSING = re.compile(
 @cache
 def analyzer() -> AnalyzerEngine:
     """Presidio on spaCy `en_core_web_lg`, built once per process (a few seconds, about 1 GB)."""
+    # Presidio reports its set-up at INFO, some of it while it is imported, so quieten it first.
+    for name in _NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(logging.ERROR)
     import spacy.util
     from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
     from presidio_analyzer.nlp_engine import NlpEngineProvider
@@ -83,8 +87,6 @@ def analyzer() -> AnalyzerEngine:
 
     if not spacy.util.is_package(_MODEL):  # Presidio would try to download it
         raise MaskingUnavailableError(f"The spaCy model {_MODEL} is not installed; run uv sync.")
-    # Presidio reports its set-up at INFO; keep that out of the application's logs.
-    logging.getLogger("presidio-analyzer").setLevel(logging.ERROR)
     nlp_engine = NlpEngineProvider(
         nlp_configuration={
             "nlp_engine_name": "spacy",

@@ -105,13 +105,136 @@ def test_the_longest_overlapping_value_wins() -> None:
 
 def test_repeated_and_duplicate_values_give_one_span_each() -> None:
     kv = KnownValues(people=("Nimal", "NIMAL"))
-    assert known.find("Nimal and nimal", kv) == [Span(0, 5, "PERSON", 1), Span(10, 15, "PERSON", 1)]
+    assert known.find("Nimal and NIMAL", kv) == [Span(0, 5, "PERSON", 1), Span(10, 15, "PERSON", 1)]
 
 
 def test_spans_come_back_in_text_order() -> None:
     kv = KnownValues(people=("Zed",), emails=("a@example.com",), companies=("Acme",))
     spans = known.find("Zed, Acme, a@example.com", kv)
     assert [s.start for s in spans] == sorted(s.start for s in spans)
+
+
+# a single word that is also an everyday word
+
+COMMON_WORD_TEXT = "You may apply in May. I will see Will, and WILL too."
+
+
+def test_a_one_word_person_matches_as_written_not_as_a_common_word() -> None:
+    assert covered(COMMON_WORD_TEXT, KnownValues(people=("May",))) == [("PERSON", "May")]
+    assert covered(COMMON_WORD_TEXT, KnownValues(people=("Will",))) == [
+        ("PERSON", "Will"),
+        ("PERSON", "WILL"),
+    ]
+
+
+def test_a_one_word_person_is_also_found_capitalised_or_in_capitals() -> None:
+    # Freshdesk often holds "kasun"; the ticket writes "Kasun" or "KASUN".
+    text = "kasun, Kasun and KASUN, but not kAsun"
+    assert [t for _, t in covered(text, KnownValues(people=("kasun",)))] == [
+        "kasun",
+        "Kasun",
+        "KASUN",
+    ]
+
+
+def test_a_person_with_two_words_stays_case_insensitive() -> None:
+    kv = KnownValues(people=("May Fernando",))
+    assert [t for _, t in covered("may fernando, MAY FERNANDO", kv)] == [
+        "may fernando",
+        "MAY FERNANDO",
+    ]
+
+
+def test_a_one_word_company_or_email_stays_case_insensitive() -> None:
+    kv = KnownValues(companies=("Acmecorp",), emails=("Np@Example.com",))
+    assert [t for _, t in covered("ACMECORP and np@example.COM", kv)] == [
+        "ACMECORP",
+        "np@example.COM",
+    ]
+
+
+# curly and straight apostrophes
+
+QUOTES = [chr(0x2019), chr(0x2018), chr(0x02BC)]
+
+
+@pytest.mark.parametrize("quote", QUOTES)
+def test_a_curly_apostrophe_in_the_text_matches_a_straight_one_in_the_value(quote: str) -> None:
+    text = f"asked by Sandun D{quote}Silva today"
+    assert covered(text, KnownValues(people=("Sandun D'Silva",))) == [
+        ("PERSON", f"Sandun D{quote}Silva")
+    ]
+
+
+@pytest.mark.parametrize("quote", QUOTES)
+def test_a_curly_apostrophe_in_the_value_matches_a_straight_one_in_the_text(quote: str) -> None:
+    kv = KnownValues(companies=(f"O{quote}Neil Traders",))
+    assert covered("quote from O'Neil Traders", kv) == [("COMPANY", "O'Neil Traders")]
+
+
+def test_a_one_word_name_with_an_apostrophe() -> None:
+    kv = KnownValues(people=(f"D{QUOTES[0]}Silva",))
+    assert covered("Hi D'Silva", kv) == [("PERSON", "D'Silva")]
+
+
+# a company is also known without its legal suffix
+
+
+@pytest.mark.parametrize(
+    "company",
+    [
+        "Acme Lanka (Pvt) Ltd",
+        "Acme Lanka (Pvt.) Ltd.",
+        "Acme Lanka Pvt Ltd",
+        "Acme Lanka Pvt. Ltd.",
+        "Acme Lanka (Private) Limited",
+        "Acme Lanka Private Limited",
+        "Acme Lanka Limited",
+        "Acme Lanka Ltd",
+        "Acme Lanka PLC",
+        "Acme Lanka, Inc.",
+        "Acme Lanka Inc",
+        "ACME LANKA (PVT) LTD",
+    ],
+)
+def test_a_company_is_also_found_without_its_legal_suffix(company: str) -> None:
+    text = "The acme lanka team wrote."
+    assert covered(text, KnownValues(companies=(company,))) == [("COMPANY", "acme lanka")]
+
+
+def test_the_full_company_name_is_still_found_whole() -> None:
+    kv = KnownValues(companies=("Acme Lanka (Pvt) Ltd",))
+    assert covered("by Acme Lanka (Pvt) Ltd, Colombo", kv) == [("COMPANY", "Acme Lanka (Pvt) Ltd")]
+
+
+@pytest.mark.parametrize(
+    ("company", "text", "short"),
+    [
+        ("Stafford Ltd", "Stafford staff", "Stafford"),  # one word of 8 letters
+        ("Abcdef Ltd", "Abcdef staff", "Abcdef"),  # exactly 6 letters
+        ("Abc Lanka Ltd", "Abc Lanka staff", "Abc Lanka"),  # two words
+    ],
+)
+def test_a_short_name_is_used_when_it_has_two_words_or_six_letters(
+    company: str, text: str, short: str
+) -> None:
+    assert covered(text, KnownValues(companies=(company,))) == [("COMPANY", short)]
+
+
+@pytest.mark.parametrize("company", ["Abc Ltd", "Abcde Ltd", "Pvt Ltd"])
+def test_a_short_one_word_name_is_not_used_without_its_suffix(company: str) -> None:
+    name = company.split()[0]
+    assert known.find(f"{name} staff and Pvt staff", KnownValues(companies=(company,))) == []
+
+
+def test_only_a_company_loses_its_suffix() -> None:
+    kv = KnownValues(people=("Nimal Perera Ltd",))
+    assert known.find("Nimal Perera wrote", kv) == []
+
+
+def test_a_name_with_the_suffix_in_the_middle_is_left_alone() -> None:
+    kv = KnownValues(companies=("Ltd Services Lanka",))
+    assert known.find("Ltd wrote", kv) == []
 
 
 # e-mail addresses

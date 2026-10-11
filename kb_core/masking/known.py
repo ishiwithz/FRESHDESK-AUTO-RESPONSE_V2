@@ -2,9 +2,14 @@
 
 The requester, the agents, the client company and its other contacts come from Freshdesk, so they
 are masked wherever they appear: exact, case-insensitive, whole words, any white space inside a
-value. A phone number is also found by its digits, however the text writes it (see
-`_digit_spans`). The allow-list never applies to this layer. It only produces `Span`s; the values
-are not kept, cached or logged.
+value, curly and straight apostrophes alike. Exceptions that keep everyday words readable:
+* a person's single-word value is matched as written, plus its capitalised and upper-case spelling
+  ("May" masks "May" and "MAY", not "may");
+* a company is also known without its legal suffix ("Acme Lanka (Pvt) Ltd" is also "Acme Lanka"),
+  when what is left is two words or six letters.
+A phone number is also found by its digits, however the text writes it (see `_digit_spans`). The
+allow-list never applies to this layer. It only produces `Span`s; the values are not kept, cached
+or logged.
 """
 
 import re
@@ -19,6 +24,11 @@ LAYER = 1
 _MIN_LENGTH = 2  # a shorter value ("A") would match everywhere
 _MIN_PHONE_DIGITS = 7  # a phone with fewer digits is matched as written only
 _PHONE_TAIL = 9  # a number is told by its last 9 digits: country code and trunk 0 are ignored
+
+_MIN_ALIAS_LETTERS = 6  # a company's short name needs two words or this many letters
+_LEGAL_SUFFIX = re.compile(
+    r"[\s,]+(?:\(?(?:pvt|private)\.?\)?[\s,]*)?(?:ltd|limited|plc|inc)\.?$", re.IGNORECASE
+)
 
 _DIGITS = re.compile(r"[0-9]+")
 _JOIN = re.compile(r"[ .()-]{1,3}")  # what may sit between two digit groups of one number
@@ -47,21 +57,46 @@ def _edges(value: str, kind: Kind) -> tuple[str, str]:
     return before, after
 
 
+def _without_legal_suffix(company: str) -> str | None:
+    """The company without its legal suffix (Pvt Ltd, Limited, PLC, Inc), if that is worth using."""
+    suffix = _LEGAL_SUFFIX.search(company)
+    if suffix is None:
+        return None
+    name = company[: suffix.start()]
+    letters = sum(c.isalpha() for c in name)
+    return name if len(name.split()) >= 2 or letters >= _MIN_ALIAS_LETTERS else None
+
+
+def _is_single_word_person(value: str, kind: Kind) -> bool:
+    return kind == "PERSON" and len(value.split()) == 1
+
+
+def _pattern_for(value: str, kind: Kind) -> str:
+    before, after = _edges(value, kind)
+    if _is_single_word_person(value, kind):
+        spellings = dict.fromkeys((value, value.upper(), value[:1].upper() + value[1:]))
+        body = "(?-i:" + "|".join(re.escape(s) for s in spellings) + ")"
+    else:
+        body = r"\s+".join(re.escape(word) for word in value.split())
+    return f"{before}{body}{after}"
+
+
 def _text_spans(text: str, values: Iterable[str], kind: Kind) -> list[Span]:
     """Every value as written; at one position the longest value wins."""
-    tidy = {_tidy(v).casefold(): _tidy(v) for v in values if len(_tidy(v)) >= _MIN_LENGTH}
-    haystack = " ".join(text.split()).casefold()
+    flat = normalise(text)  # curly apostrophes, odd spaces and dashes folded; same length
+    tidy = [_tidy(normalise(v)) for v in values]
+    tidy = [v for v in tidy if len(v) >= _MIN_LENGTH]
+    if kind == "COMPANY":
+        tidy += [alias for v in tidy if (alias := _without_legal_suffix(v))]
+    unique = {v if _is_single_word_person(v, kind) else v.casefold(): v for v in tidy}
+    haystack = " ".join(flat.split()).casefold()
     # Trying only the values the text holds keeps a company with hundreds of contacts fast.
-    present = [v for v in tidy.values() if not v.isascii() or v.casefold() in haystack]
-    alternatives = []
-    for value in sorted(present, key=len, reverse=True):
-        before, after = _edges(value, kind)
-        body = r"\s+".join(re.escape(word) for word in value.split())
-        alternatives.append(f"{before}{body}{after}")
+    present = [v for v in unique.values() if not v.isascii() or v.casefold() in haystack]
+    alternatives = [_pattern_for(v, kind) for v in sorted(present, key=len, reverse=True)]
     if not alternatives:
         return []
     pattern = re.compile("|".join(alternatives), re.IGNORECASE)
-    return [Span(m.start(), m.end(), kind, LAYER) for m in pattern.finditer(text)]
+    return [Span(m.start(), m.end(), kind, LAYER) for m in pattern.finditer(flat)]
 
 
 class _DigitGroups:

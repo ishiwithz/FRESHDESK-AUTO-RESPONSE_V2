@@ -592,6 +592,13 @@ def test_normalise_never_changes_the_length() -> None:
     assert len(_text.normalise(mixed)) == len(mixed)
 
 
+def test_normalise_folds_curly_apostrophes_one_for_one() -> None:
+    curly = chr(0x2019) + chr(0x2018) + chr(0x02BC)
+    folded = _text.normalise(f"D{curly}Silva")
+    assert folded == "D'''Silva"
+    assert len(folded) == len(f"D{curly}Silva")
+
+
 def test_a_grouped_amount_after_a_code_word_is_money_a_bare_run_is_not() -> None:
     cases = {
         "Salary slip shows 85,000": ["85,000"],
