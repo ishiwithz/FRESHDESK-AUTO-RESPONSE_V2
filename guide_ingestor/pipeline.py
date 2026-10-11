@@ -213,11 +213,11 @@ def _prepared(section: Section) -> Section:
 
 def _drafts(section: Section, limit: int) -> list[_Draft]:
     kind = section_kind(section, limit)
-    if kind == "error_messages":
+    if kind == "error_messages" and (errors := error_message_chunks(section, limit)):
         return [
             _Draft(section, "error_messages", c.heading_path, c.text, c.screen, _whole)
-            for c in error_message_chunks(section, limit)
-        ]
+            for c in errors
+        ]  # an error-message section that yields no message stays an ordinary section
     if kind == "table_rows":
         outside = text_outside_table(section)
         rows = [

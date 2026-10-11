@@ -74,6 +74,28 @@ ABSENCE_FACTS = {
     "document links": 1,
 }
 
+# Decisions 49 and 63: `error_messages` chunks of the guides with an error-message section (an
+# error table, or a title such as `Error and Information Messages`); every other guide has none.
+# PAY's only such heading, `Errors & Warnings`, titles a screen tab described in prose.
+ERROR_MESSAGE_CHUNKS = {
+    "HBS-HRM-ABS-UGD.pdf": 10,
+    "HBS-HRM-BMM-UGD.pdf": 1,
+    "HBS-HRM-DDS-UGD.pdf": 1,
+    "HBS-HRM-EIM-UGD.pdf": 1,
+    "HBS-HRM-ELC-UGD.pdf": 1,
+    "HBS-HRM-JSD-UGD.pdf": 1,
+    "HBS-HRM-LNM-UGD.pdf": 1,
+    "HBS-HRM-OFB-UGD.pdf": 2,
+    "HBS-HRM-ONB-UGD.pdf": 1,
+    "HBS-HRM-PRF-UGD.pdf": 1,
+    "HBS-HRM-REC-UGD.pdf": 1,
+    "HBS-HRM-RNT-UGD.pdf": 1,
+    "HBS-HRM-SSHR-UGD.pdf": 1,
+    "HBS-HRM-TNA-UGD.pdf": 4,
+    "HBS-HRM-TSM-UGD.pdf": 2,
+    "HBS-HRM-WFP-UGD.pdf": 1,
+}
+
 _MARKER = re.compile(r"\[\[IMG:\d+:\d+\]\]")
 _CHANGE_CONTROL = re.compile(r"^\s*change\s+control\s*$", re.IGNORECASE)
 _NAME_SEPARATORS = re.compile(r"\s*(?:&|,|/|\band\b)\s*")
@@ -482,6 +504,15 @@ def test_all_guides_parse(builds: Builds, name: str) -> None:
     version = builds(name).version
     assert version.chunks
     assert max(count_tokens(c.embed_text) for c in version.chunks) <= LIMIT
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("name", sorted(GUIDE_FILES))
+def test_error_message_sections_are_error_messages_chunks(builds: Builds, name: str) -> None:
+    errors = _of_type(builds(name).version.chunks, "error_messages")
+    assert len(errors) == ERROR_MESSAGE_CHUNKS.get(name, 0)
+    assert all(c.content.startswith(f"Screen: {c.metadata['screen']}\n") for c in errors)
+    assert not any("|" in c.content for c in errors)
 
 
 @pytest.mark.slow

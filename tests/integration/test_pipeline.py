@@ -202,6 +202,40 @@ def test_error_message_section_becomes_screen_chunks(db: Conn, tmp_path: Path) -
     assert errors[0].embed_text == f"{errors[0].heading_path}\n{errors[0].content}"
 
 
+def test_error_message_heading_without_a_table_becomes_error_messages(
+    db: Conn, tmp_path: Path
+) -> None:
+    body = standard_body("leave") + (
+        "\n## **4 Error and Information Messages**\n\n"
+        "**Page Message**\n\n"
+        "Leave balance is not sufficient.\n\n"
+        "Please select a leave\ntype.\n\n"
+        "[[IMG:3:2]]\n\n"
+        "The from date cannot be after the to date.\n"
+    )
+    ai, parser = FakeAI(), FakeParser()
+    _, chunks, _, _ = _build(db, tmp_path, body, ai=ai, parser=parser)
+    [error] = [c for c in chunks if c.chunk_type == "error_messages"]
+    path = "PeoplesHR > Absence Management > 4 Error and Information Messages"
+    assert error.heading_path == f"{path} > Error and Information Messages"
+    assert error.content == (
+        "Screen: Error and Information Messages\nLeave balance is not sufficient.\n"
+        "Please select a leave type.\nThe from date cannot be after the to date."
+    )
+    assert dict(error.metadata) == {"screen": "Error and Information Messages"}
+    sent = [png for png, _ in ai.describe_inputs]
+    assert parser.png("HBS-HRM-ABS-UGD.pdf", 2) not in sent  # decision 54
+
+
+def test_error_message_heading_without_messages_stays_a_section(db: Conn, tmp_path: Path) -> None:
+    labels = "\n\n".join(["**Page Message**", "Message"] * 8)
+    body = standard_body("leave") + f"\n## **4 Error Messages**\n\n{labels}\n"
+    _, chunks, _, _ = _build(db, tmp_path, body)
+    [last] = [c for c in chunks if c.section_number == "4"]
+    assert last.chunk_type == "section"  # nothing is lost
+    assert last.content.count("Message") == 16
+
+
 # --- vision answers (decision 57) -------------------------------------------------------------
 
 

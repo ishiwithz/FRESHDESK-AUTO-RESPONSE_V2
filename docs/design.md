@@ -153,7 +153,10 @@ by one, so there are 132 distinct images: 22 screenshots, 104 icons, 6 decorativ
 chunks (136 chunk-image links). 1 document link (`HBS-HRM-SOL`). The converter places every raster
 (`unplaced_images` = 0).
 Across all 50 guides: 2,166 pages; 49 have a printed Table of Contents; `HRM-HBS-MobileApp-QuickGuide.pdf`
-has none and uses unnumbered headings.
+has none and uses unnumbered headings. Measured in Phase 2 with FakeAI (final fix wave, 11 Oct 2026):
+1,768 chunks: 1,666 `section`, 72 `table_rows` and 30 `error_messages` (16 guides have an
+error-message section, decisions 49 and 63); 653,842 `embed_text` tokens; 1,308 distinct images to
+describe (1,181 icons, 127 screenshots).
 Tolerate ±10% on counts in tests.
 
 ### 4.7 Guide admin UI (`kb-admin`)

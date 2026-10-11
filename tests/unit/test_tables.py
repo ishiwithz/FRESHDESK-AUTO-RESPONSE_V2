@@ -6,6 +6,7 @@ from guide_ingestor.sections import Section, count_tokens, split_section
 from guide_ingestor.tables import (
     TableChunk,
     error_message_chunks,
+    is_error_heading,
     normalise_table_blocks,
     section_kind,
     table_row_chunks,
@@ -14,6 +15,7 @@ from guide_ingestor.tables import (
 
 PATH = "PeoplesHR > Absence Management > 8 Appendix > 8.1 Error Messages"
 LIMIT = 800
+OTHER_TITLE = "Interview Events"  # not an error-message heading
 
 
 def make_section(body: str, title: str = "Error Messages", path: str = PATH) -> Section:
@@ -169,7 +171,7 @@ def test_page_event_message_table_is_not_error_messages() -> None:
         "|Interview|Save|Interview saved successfully.|\n"
         "|Interview|Delete|Interview deleted.|\n"
     )
-    section = make_section(body)
+    section = make_section(body, title=OTHER_TITLE)  # not an error-message title
     assert section_kind(section, LIMIT) == "section"
     assert error_message_chunks(section) == []
 
@@ -293,7 +295,7 @@ def test_merged_cell_converter_shape() -> None:
 
 def test_placeholder_columns_do_not_hide_other_table_shapes() -> None:
     body = "|Col1|Page|Page|Event|Message|\n|---|---|---|---|---|\n|x|Home|Home|Save|Saved ok.|\n"
-    assert section_kind(make_section(body), LIMIT) == "section"
+    assert section_kind(make_section(body, title=OTHER_TITLE), LIMIT) == "section"
 
 
 def test_wrapped_screen_name_and_ragged_rows() -> None:
@@ -339,6 +341,151 @@ def test_split_screen_cell_takes_only_the_messages_of_its_own_rows() -> None:
         ("Home", ["One here."]),
         ("Reports", ["Two here."]),
         ("Home Settings", ["Three here.", "Four here."]),
+    ]
+
+
+# --- error-message sections without an error table (owner decision 2026-10-11) ---------------
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Error and Information Messages",
+        "Error and Alert Messages",
+        "Error and Alert Message",
+        "System Messages",
+        "Error Messages",
+        "**ERROR  MESSAGES**",
+        "Validation Messages",
+        "Error & Warning Messages",
+    ],
+)
+def test_error_message_headings(title: str) -> None:
+    assert is_error_heading(title)
+    assert section_kind(make_section("A short line of text.", title=title), LIMIT) == (
+        "error_messages"
+    )
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Errors & Warnings",  # a screen tab described in prose
+        "Messages",
+        "Module Validations",
+        "Oral Warning",
+        "Email Alerts",
+        "Error Codes",
+        "Sending Messages to Employees",
+        OTHER_TITLE,
+    ],
+)
+def test_other_headings_are_not_error_message_headings(title: str) -> None:
+    assert not is_error_heading(title)
+
+
+def listed(body: str, title: str = "Error and Information Messages") -> list[TableChunk]:
+    return error_message_chunks(make_section(body, title=title))
+
+
+def test_lines_without_a_table_are_messages_of_the_section_title() -> None:
+    body = (
+        "**Page Message**\n\n"
+        "Leave type code already exists.\n\n"
+        "Entitlement cannot be negative.\n"
+        "Please select a leave\n"
+        "type.\n"
+        "{0} is required. Contact the [[IMG:9:1]] administrator.\n\n"
+        "Message\n\n"
+        "**Note:** Messages show at the top of the screen.\n"
+    )
+    [chunk] = listed(body)
+    assert chunk.screen == "Error and Information Messages"
+    assert chunk.heading_path == PATH + " > Error and Information Messages"
+    assert chunk.text.split("\n") == [
+        "Screen: Error and Information Messages",
+        "Leave type code already exists.",
+        "Entitlement cannot be negative.",
+        "Please select a leave type.",  # a wrapped line is joined (lower-case rule)
+        "{0} is required.",
+        "Contact the administrator.",
+        "Note: Messages show at the top of the screen.",  # one line, not split into messages
+    ]
+
+
+def test_bold_and_hash_sub_headings_name_the_screens() -> None:
+    body = (
+        "**Leave Application**\n"
+        "Leave balance is not sufficient.\n"
+        "### Leave Cancellation\n"
+        "The leave is already cancelled.\n"
+        "**The leave is approved.**\n"
+    )
+    chunks = listed(body)
+    assert [(c.screen, c.text.split("\n")[1:]) for c in chunks] == [
+        ("Leave Application", ["Leave balance is not sufficient."]),
+        ("Leave Cancellation", ["The leave is already cancelled.", "The leave is approved."]),
+    ]
+    assert chunks[0].heading_path == PATH + " > Leave Application"
+
+
+def test_a_message_column_table_keeps_its_other_cells_as_a_line() -> None:
+    body = (
+        "|Reference|Event|Message|\n|---|---|---|\n"
+        "|R1|On save|Record saved successfully.|\n"
+        "|R2|On delete|Record deleted.<br>Refresh the list.|\n"
+    )
+    [chunk] = listed(body, title="System Messages")
+    assert chunk.text.split("\n")[1:] == [
+        "R1 On save",
+        "Record saved successfully.",
+        "R2 On delete",
+        "Record deleted.",
+        "Refresh the list.",
+    ]
+
+
+def test_a_page_cell_names_the_screen() -> None:
+    body = (
+        "|Page|Event|Message|\n|---|---|---|\n"
+        "|Interview|Save|Interview saved successfully.|\n"
+        "||Delete|Interview deleted.|\n"
+        "|Offer|Send|Offer sent to the candidate.|\n"
+    )
+    chunks = listed(body, title="Error and Alert Messages")
+    assert [(c.screen, c.text.split("\n")[1:]) for c in chunks] == [
+        ("Interview", ["Save", "Interview saved successfully.", "Delete", "Interview deleted."]),
+        ("Offer", ["Send", "Offer sent to the candidate."]),
+    ]
+
+
+def test_a_header_only_table_and_the_text_after_it() -> None:
+    """The converter's usual shape: a placeholder header, the real header as a row, then text."""
+    body = (
+        "|Col4|Col6|\n|---|---|\n|**Page**|**Message**|\n\n"
+        "Leave Application\n\n"
+        "Leave balance is not sufficient.\n"
+        "|One message in a one-cell row.|\n|Another message in a row.|\n"
+    )
+    [chunk] = listed(body)
+    assert chunk.text.split("\n")[1:] == [
+        "Leave Application",  # a plain screen-name line is not told apart from a message
+        "Leave balance is not sufficient.",
+        "One message in a one-cell row.",
+        "Another message in a row.",
+    ]
+
+
+def test_an_error_heading_with_only_column_labels_has_no_chunks() -> None:
+    assert listed("**Page Message**\n\nMessage\n") == []
+
+
+def test_an_error_table_section_keeps_the_table_reading() -> None:
+    """With an error table the rows decide, whatever the title (Appendix A of the sample)."""
+    section = make_section(ERROR_TABLE, title="Error and Information Messages")
+    assert [c.screen for c in error_message_chunks(section)] == [
+        "Apply Leave / Apply Bulk Leave",
+        "Define Leave Types",
     ]
 
 
@@ -466,7 +613,7 @@ def test_unsplittable_row_is_still_emitted() -> None:
 
 @pytest.mark.parametrize("body", ["", "No table here at all, just words in a section body."])
 def test_no_table_no_chunks(body: str) -> None:
-    section = make_section(body)
+    section = make_section(body, title=OTHER_TITLE)
     assert section_kind(section, LIMIT) == "section"
     assert error_message_chunks(section) == []
     assert table_row_chunks(section, LIMIT) == []

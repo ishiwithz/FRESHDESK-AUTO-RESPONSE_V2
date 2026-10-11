@@ -3,7 +3,9 @@
 `section_kind` says how a section is chunked:
 
 - `"error_messages"` when its body holds an error-message table (decision 49): a markdown table
-  whose header is exactly `Page | Message`, `Screen | Message` or `Message` (bold marks ignored).
+  whose header is exactly `Page | Message`, `Screen | Message` or `Message` (bold marks ignored);
+  or when its title is an error-message heading such as `Error and Information Messages` or
+  `System Messages` (`is_error_heading`, owner decision 2026-10-11), table or not.
   `error_message_chunks` then gives one chunk per screen, one message per line, no pipes.
 - `"table_rows"` when the section is over the token limit and mostly one table: the largest table
   carries at least `TABLE_SHARE` of the body's tokens. `table_row_chunks` then gives chunks of up
@@ -20,8 +22,10 @@ A merged cell is repeated in every column it spans and a bare column is named `C
 time, every column whose cell in each row is empty or inside an adjacent cell of that row, and the
 header rows repeated on later pages, so no text is lost. All four public functions apply it first.
 
-A guide whose error list arrives as plain paragraphs under a bare `Message` line, with no table
-at all, is an ordinary section: only markdown tables are recognised.
+An error-message section without an error table (the converter often keeps only the header row
+of the PDF table, or none) is read line by line: each line is a message, a bold or `#` line names
+the screen that follows, and lines of column labels (`Page`, `Message`), NOTE boxes and empty
+lines are not messages.
 """
 
 import re
@@ -31,7 +35,7 @@ from itertools import pairwise
 from typing import Literal
 
 from guide_ingestor.sections import Section, count_tokens
-from kb_core.text import normalise_typography
+from kb_core.text import normalise_heading_text, normalise_typography
 
 MAX_CHUNK_TOKENS = 800
 ROWS_PER_CHUNK = 10  # decision 45
@@ -40,6 +44,19 @@ TABLE_SHARE = 0.6  # the main table's share of the section's tokens for "mostly 
 type SectionKind = Literal["error_messages", "table_rows", "section"]
 
 _ERROR_HEADERS = frozenset({("page", "message"), ("screen", "message"), ("message",)})
+# Titles of error-message sections (decision 49, owner 2026-10-11), after `normalise_heading_text`.
+# Measured in the guides: `Error and Information Messages`, `Error and Alert Message(s)` and
+# `System Messages`; generic labels such as `Error Messages` or `Validation Messages` match too.
+_ERROR_TITLE = re.compile(
+    r"(?:(?:errors?|information|alerts?|system|warnings?|validation)\s+(?:(?:and|&)\s+)?)+"
+    r"messages?"
+)
+# Words of a column-label line or row (`Page`, `Page Message`, `Reference | Event | Message`).
+_COLUMN_LABELS = frozenset({"page", "screen", "name", "reference", "event", "message", "messages"})
+_SCREEN_COLUMNS = frozenset({"page", "screen", "page name", "screen name"})
+_BOLD_LINE = re.compile(r"(?:\*\*[^*]+\*\*\s*)+")
+_HASH_LINE = re.compile(r"#{1,6}\s+\S.*")
+_NOTE_LINE = re.compile(r"[*_\s]*note[*_\s]*:[*_\s]*", re.IGNORECASE)
 _CELL_SPLIT = re.compile(r"(?<!\\)\|")
 _SEPARATOR_CELL = re.compile(r":?-+:?")
 _BREAK = re.compile(r"\s*<br\s*/?>\s*", re.IGNORECASE)
@@ -283,6 +300,11 @@ def _is_error_table(table: _Table) -> bool:
     return _column_names(table.header) in _ERROR_HEADERS
 
 
+def is_error_heading(title: str) -> bool:
+    """`Error and Information Messages`, `System Messages` and the like (decision 49)."""
+    return bool(_ERROR_TITLE.fullmatch(normalise_heading_text(title)))
+
+
 def _body_tokens(body: str) -> int:
     return count_tokens(_IMAGE_MARKER.sub("", body).strip())
 
@@ -305,7 +327,7 @@ def section_kind(section: Section, max_tokens: int) -> SectionKind:
     section = _prepared(section)
     lines = section.body.split("\n")
     tables = _find_tables(lines)
-    if any(_is_error_table(table) for table in tables):
+    if is_error_heading(section.title) or any(_is_error_table(table) for table in tables):
         return "error_messages"
     too_long = count_tokens(section.heading_path + "\n" + section.body) > max_tokens
     if too_long and _main_table(section, lines, tables) is not None:
@@ -403,9 +425,57 @@ class _Screens:
         for message in _messages(text.replace("\n", " ")):
             self.add([part for part in _SENTENCE_BOUNDARY.split(message) if part])
 
-    def add_text(self, lines: list[str]) -> None:
+    def add_text(self, lines: list[str], *, per_line: bool = False) -> None:
+        """Text outside table rows: by paragraph (next to an error table), or `per_line` in a
+        section without one, where each line is a message (`add_line`)."""
+        if per_line:
+            for line in lines:
+                self.add_line(line)
+            return
         for paragraph in _PARAGRAPH_BREAK.split("\n".join(lines)):
             self.add_paragraph(paragraph)
+
+    def add_line(self, line: str) -> None:
+        """One line of an error-message section without an error table: a bold or `#` line
+        names the next screen, a NOTE box stays one `Note:` line, a line of column labels or
+        without text is skipped; any other line is a message (one per sentence)."""
+        text = line.strip()
+        if _NO_TEXT.match(text) or _is_column_labels(text):
+            return
+        heading = _clean(text.lstrip("#"))
+        if (_BOLD_LINE.fullmatch(text) or _HASH_LINE.fullmatch(text)) and not heading.endswith(
+            (".", "!", "?")
+        ):  # a bold sentence is a message
+            if heading:
+                self._switch(heading)
+            return
+        if note := _NOTE_LINE.match(text):
+            if body := _clean(_BREAK.sub(" ", text[note.end() :])):
+                self.add([f"Note: {body}"])
+            return
+        self.add_paragraph(text)
+
+    def add_listed_table(self, table: _Table) -> None:
+        """A table in an error-message section without an error table. With a `Message` column
+        in its header, each row's message cell is a message, its Page/Screen cell names the
+        screen and its other cells (an event, a reference) are kept as one line before it.
+        Otherwise each row is one line. Rows of column labels are skipped."""
+        names = _header_key(table.header)
+        message = next((i for i, key in enumerate(names) if key == "message"), None)
+        screen = next((i for i, key in enumerate(names) if key in _SCREEN_COLUMNS), None)
+        for row in (table.header, *table.rows):
+            cells = [_BREAK.sub(" ", cell) if not _is_blank(cell) else "" for cell in row.cells]
+            if not any(cells) or _is_column_labels(" ".join(cells)):
+                continue
+            if message is None or len(cells) != len(names):
+                self.add_paragraph(" ".join(cell for cell in cells if cell))
+                continue
+            if screen is not None and (name := _clean(cells[screen])):
+                self._switch(name)
+            context = " ".join(c for i, c in enumerate(cells) if i not in (message, screen) and c)
+            if context := _clean(context):
+                self.add([context])
+            self.add(_messages(row.cells[message]))
 
 
 def _collect_screens(section: Section) -> _Screens:
@@ -432,6 +502,27 @@ def _collect_screens(section: Section) -> _Screens:
     return screens
 
 
+def _is_column_labels(text: str) -> bool:
+    """A line or row made only of column names such as `Page`, `Message` or `Event`."""
+    words = normalise_heading_text(_BREAK.sub(" ", text)).split()
+    return bool(words) and set(words) <= _COLUMN_LABELS
+
+
+def _collect_listed_screens(section: Section) -> _Screens:
+    """An error-message section without an error table (decision 49, owner 2026-10-11): the
+    screen is the section title until a bold or `#` sub-heading (or a Page/Screen cell) names
+    another one; each line is a message."""
+    lines = section.body.split("\n")
+    screens = _Screens(_clean(section.title))
+    position = 0
+    for table in _find_tables(lines):
+        screens.add_text(lines[position : table.start], per_line=True)
+        position = table.end
+        screens.add_listed_table(table)
+    screens.add_text(lines[position:], per_line=True)
+    return screens
+
+
 def _screen_chunks(
     section: Section, screen: str, messages: list[str], max_tokens: int
 ) -> list[TableChunk]:
@@ -452,12 +543,19 @@ def _screen_chunks(
 
 
 def error_message_chunks(section: Section, max_tokens: int = MAX_CHUNK_TOKENS) -> list[TableChunk]:
-    """One chunk per screen (more only if a screen's messages exceed `max_tokens`)."""
+    """One chunk per screen (more only if a screen's messages exceed `max_tokens`).
+
+    A section with an error table is read by its rows; a section whose title is an error-message
+    heading but that has no error table is read line by line.
+    """
     section = _prepared(section)
     lines = section.body.split("\n")
-    if not any(_is_error_table(table) for table in _find_tables(lines)):
+    if any(_is_error_table(table) for table in _find_tables(lines)):
+        screens = _collect_screens(section)
+    elif is_error_heading(section.title):
+        screens = _collect_listed_screens(section)
+    else:
         return []
-    screens = _collect_screens(section)
     return [
         chunk
         for screen, messages in screens.by_screen.items()
