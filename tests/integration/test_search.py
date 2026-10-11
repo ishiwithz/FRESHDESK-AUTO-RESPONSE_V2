@@ -4,7 +4,7 @@ import psycopg
 import pytest
 
 from kb_core.config import Settings
-from kb_core.masking import MaskingUnavailableError
+from kb_core.masking.masker import clear_masker_cache
 from kb_core.search import ImageRef, SearchResult, fts_query_text, full_text_candidates, search
 from tests.integration.search_corpus import seed_corpus
 from tests.support.fake_ai import FakeAI
@@ -87,11 +87,20 @@ def test_search_masks_before_embedding(db: Conn) -> None:
     assert ai.embed_text_inputs == []
 
 
-def test_search_refuses_without_real_masker(db: Conn) -> None:
-    ai = FakeAI()
-    with pytest.raises(MaskingUnavailableError):
-        search("leave balance", None, None, conn=db, ai=ai, settings=_settings())
-    assert ai.call_count == 0
+def test_search_without_a_masker_uses_the_real_default_masker(
+    db: Conn, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("kb_core.masking.masker.get_settings", _settings)
+    clear_masker_cache()
+    try:
+        ai = FakeAI()
+        seed_corpus(db, ai)
+        ai.embed_text_inputs.clear()
+        search("jane@example.com leave balance", None, None, conn=db, ai=ai, settings=_settings())
+    finally:
+        clear_masker_cache()
+    assert [m.text for m in ai.embed_masked_inputs] == ["<EMAIL_1> leave balance"]
+    assert ai.embed_text_inputs == []
 
 
 @pytest.mark.parametrize("text", ["", "   "])

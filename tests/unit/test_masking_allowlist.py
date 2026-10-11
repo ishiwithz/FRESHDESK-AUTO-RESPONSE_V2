@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 import kb_core.masking
-from kb_core.masking.allowlist import ALLOWLIST_FILE, Allowlist, file_terms
+from kb_core.masking.allowlist import ALLOWLIST_FILE, Allowlist, chunk_terms, file_terms
 from kb_core.masking.engine import Span
 
 
@@ -171,3 +171,24 @@ def test_file_terms_of_an_empty_file(tmp_path: Path) -> None:
     f = tmp_path / "terms.txt"
     f.write_text("", encoding="utf-8")
     assert file_terms(f) == []
+
+
+def test_chunk_terms_take_heading_parts_without_root_or_section_number() -> None:
+    terms = chunk_terms("PeoplesHR > Absence > 8.1 Leave Entry > 8.1.2. Half Day", "")
+    assert terms == ["Absence", "Leave Entry", "Half Day"]
+    assert chunk_terms(None, "") == [] and chunk_terms("PeoplesHR", "") == []
+
+
+def test_chunk_terms_take_short_bold_runs() -> None:
+    content = "Choose **Leave Type**, then **Reason:** and **Start Date**. Not ** this ** one."
+    assert chunk_terms(None, content) == ["Leave Type", "Reason", "Start Date"]
+
+
+def test_chunk_terms_keep_six_word_bold_runs_and_drop_longer_ones() -> None:
+    six = "one two three four five six"
+    assert chunk_terms(None, f"**{six}** and **{six} seven**") == [six]
+
+
+def test_chunk_terms_drop_terms_a_span_could_hide_inside() -> None:
+    content = "**ID** **A4** **2026** **8.1** **--** **Pay**"
+    assert chunk_terms("PeoplesHR > 8.1 > 12 Payroll", content) == ["Payroll", "Pay"]

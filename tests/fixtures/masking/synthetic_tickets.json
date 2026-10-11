@@ -1,0 +1,345 @@
+{
+  "_note": "Synthetic tickets only: invented people, companies, numbers. `known` is what Freshdesk would give; `planted` values must not survive masking (compared case-insensitively); `keep` terms must come through unchanged.",
+  "tickets": [
+    {
+      "id": "T01-leave-balance",
+      "known": {
+        "people": ["Nimal Perera", "Sanduni Weerasinghe"],
+        "emails": ["nimal.perera@example.com"],
+        "phones": ["+94771234567"],
+        "companies": ["Lakeview Apparel Pvt Ltd"]
+      },
+      "parts": [
+        "Leave Balance not showing for Nimal Perera",
+        "Hi Support,\n\nMy Leave Balance shows zero after the Grace Period ended. My Employee No: 4521 and my NIC is 123456789V. Please call me on 077-123 4567 or write to nimal.perera@example.com.\n\nRegards,\nNimal Perera",
+        "Hi Nimal,\n\nI checked the Leave Balance for Lakeview Apparel Pvt Ltd in PeoplesHR and the Grace Period closed on the last day of the month. Could you confirm the DOB: 12/05/1990 on your record?\n\nThanks,\nSanduni Weerasinghe",
+        "Thank you Sanduni. Yes, the DOB: 12/05/1990 is correct. My manager Kamal Jayasuriya approved the carry forward last week."
+      ],
+      "planted": [
+        "Nimal Perera",
+        "Sanduni Weerasinghe",
+        "Sanduni",
+        "Kamal Jayasuriya",
+        "Lakeview Apparel Pvt Ltd",
+        "nimal.perera@example.com",
+        "077-123 4567",
+        "123456789V",
+        "4521",
+        "12/05/1990"
+      ],
+      "keep": ["Leave Balance", "Grace Period", "PeoplesHR"]
+    },
+    {
+      "id": "T02-philippines-payroll",
+      "known": {
+        "people": ["Maria Santos", "Rico Dela Cruz"],
+        "emails": ["maria.santos@example.org"],
+        "phones": ["+639171234567"],
+        "companies": ["Pacific Bay Foods Inc"]
+      },
+      "parts": [
+        "Payslip shows wrong basic for Maria Santos",
+        "Good day,\n\nThe payslip of Maria Santos for October shows a basic of 85,000.00 but it should be PHP 25,000. Her SSS number is 12-3456789-0 and her Pag-IBIG number is 1234-5678-9012. Please call (+63) 917 123 4567 or write to maria.santos@example.org.",
+        "Dear Maria,\n\nWe reviewed the Cost Centre mapping for Pacific Bay Foods Inc in PeoplesHR. The allowance 7,500 is posted under the wrong Cost Centre. Her TIN 123-456-789-000 is correct.\n\nBest regards,\nRico Dela Cruz",
+        "Salamat Rico. Please also check the ₱25,000 bonus for Joselito Reyes under the same Cost Centre."
+      ],
+      "planted": [
+        "Maria Santos",
+        "Rico Dela Cruz",
+        "Joselito Reyes",
+        "Pacific Bay Foods Inc",
+        "maria.santos@example.org",
+        "(+63) 917 123 4567",
+        "85,000.00",
+        "PHP 25,000",
+        "25,000",
+        "12-3456789-0",
+        "1234-5678-9012",
+        "7,500",
+        "123-456-789-000"
+      ],
+      "keep": ["Cost Centre", "PeoplesHR"]
+    },
+    {
+      "id": "T03-bangladesh-staff",
+      "known": {
+        "people": ["Rahim Uddin", "Tharindu Silva"],
+        "emails": ["rahim.uddin@example.net"],
+        "phones": ["+8801712345678"],
+        "companies": ["Padma Textiles Ltd"]
+      },
+      "parts": [
+        "Cannot update bank details in ESS",
+        "Hello,\n\nI am Rahim Uddin from Padma Textiles Ltd. I cannot open Employee Self Service (ESS) to update my bank details. My staff code is EMP00123 and my number is +880 1712-345678. A one-time bonus of Tk 50,000 is also missing.",
+        "Hi Rahim,\n\nThe ESS login for Padma Textiles Ltd was locked after three attempts. I have unlocked it. Please reply from rahim.uddin@example.net so I can confirm it is you.\n\nRegards,\nTharindu Silva",
+        "It works now, thank you. By the way Farhana Akter in accounts has the same problem. Her Emp 204560 shows a salary of Tk 62,000."
+      ],
+      "planted": [
+        "Rahim Uddin",
+        "Tharindu Silva",
+        "Farhana Akter",
+        "Padma Textiles Ltd",
+        "rahim.uddin@example.net",
+        "EMP00123",
+        "+880 1712-345678",
+        "Tk 50,000",
+        "204560",
+        "62,000"
+      ],
+      "keep": ["ESS", "Employee Self Service"]
+    },
+    {
+      "id": "T04-brunei-claims",
+      "known": {
+        "people": ["Ahmad bin Hassan", "Gayan Mendis"],
+        "emails": ["ahmad.hassan@example.com"],
+        "phones": ["+6737123456"],
+        "companies": ["Kampong Ayer Trading"]
+      },
+      "parts": [
+        "Claim approval stuck at manager",
+        "Dear Support,\n\nMy medical claim is stuck at the manager step. My IC is 01-234567 and my number is +673 712 3456. The claim is B$ 2,500 and was filed by Ahmad bin Hassan.",
+        "Hello Ahmad,\n\nI see the claim for Kampong Ayer Trading is waiting for Hafiz Ismail, your line manager. I have sent him a reminder. Your Employee No: 4521 is linked correctly.\n\nRegards,\nGayan Mendis",
+        "Noted. Please remind Hafiz Ismail again, the EPF 12345 deduction is due this week. I will reply in Freshdesk when it is approved."
+      ],
+      "planted": [
+        "Ahmad bin Hassan",
+        "Gayan Mendis",
+        "Hafiz Ismail",
+        "Kampong Ayer Trading",
+        "01-234567",
+        "+673 712 3456",
+        "B$ 2,500",
+        "2,500",
+        "4521",
+        "12345"
+      ],
+      "keep": ["Freshdesk"]
+    },
+    {
+      "id": "T05-indonesia-tax",
+      "known": {
+        "people": ["Budi Santoso", "Chathuri Fonseka"],
+        "emails": ["budi.santoso@example.co.id"],
+        "phones": ["+6281234567890"],
+        "companies": ["Nusantara Kopi PT"]
+      },
+      "parts": [
+        "NPWP report empty for Budi Santoso",
+        "Hi team,\n\nThe tax report for Budi Santoso at Nusantara Kopi PT is empty. His NPWP is 12.345.678.9-012.345 and his phone is +62 812-3456-7890. The allowance is Rp 5.000.000 per month.",
+        "Dear Budi,\n\nThe report needs the tax profile to be saved first in HRM. We have asked Dewi Lestari from payroll to check IDR 5,000,000 against the grade table. The employee ID 98765 is correct.\n\nThanks,\nChathuri Fonseka",
+        "Thanks. You can email budi.santoso@example.co.id if you need anything else."
+      ],
+      "planted": [
+        "Budi Santoso",
+        "Chathuri Fonseka",
+        "Dewi Lestari",
+        "Nusantara Kopi PT",
+        "12.345.678.9-012.345",
+        "+62 812-3456-7890",
+        "Rp 5.000.000",
+        "5.000.000",
+        "IDR 5,000,000",
+        "98765",
+        "budi.santoso@example.co.id"
+      ],
+      "keep": ["HRM"]
+    },
+    {
+      "id": "T06-maldives-passport",
+      "known": {
+        "people": ["Aminath Shifa", "Dinuka Ratnayake"],
+        "emails": ["aminath.shifa@example.mv"],
+        "phones": ["+9607771234"],
+        "companies": ["Coral Reef Resorts"]
+      },
+      "parts": [
+        "Passport number rejected on the profile",
+        "Hello,\n\nI am Aminath Shifa. The profile rejects my passport number A123456 and my phone +960 7771234. My overtime is MVR 12,000 this month and the service charge is Rf 900.",
+        "Hi Aminath,\n\nThe passport field in the profile accepts one letter followed by seven digits only. The record for Coral Reef Resorts also shows Emp. No 0042 for you.\n\nBest regards,\nDinuka Ratnayake",
+        "I see. Our HR officer Ibrahim Rasheed will update it and attach the scan in Freshdesk, and aminath.shifa@example.mv stays the contact."
+      ],
+      "planted": [
+        "Aminath Shifa",
+        "Dinuka Ratnayake",
+        "Ibrahim Rasheed",
+        "Coral Reef Resorts",
+        "A123456",
+        "+960 7771234",
+        "MVR 12,000",
+        "12,000",
+        "Rf 900",
+        "0042",
+        "aminath.shifa@example.mv"
+      ],
+      "keep": ["Freshdesk"]
+    },
+    {
+      "id": "T07-multi-currency-salary",
+      "known": {
+        "people": ["Chamara Gunasekara", "Thilini Ratnayake"],
+        "emails": ["chamara.g@example.lk"],
+        "phones": ["0112345678"],
+        "companies": ["Serendib Spice Exports"]
+      },
+      "parts": [
+        "Salary revision shows different currencies",
+        "Hi,\n\nChamara Gunasekara of Serendib Spice Exports has a revision of LKR 125,000.00 in the system but the letter says Rs. 85,000. The overseas allowance is USD 1,200.50 and the transport claim was $1,200. Call the office on 0112 345 678.",
+        "Hello Chamara,\n\nThe revision effective date in PeoplesHR is correct, but the second amount Rs 1,500 for the meal allowance was entered twice. Employee numbers 204500 to 204560 got the same revision.\n\nRegards,\nThilini Ratnayake",
+        "Thanks Thilini. The first figure is the correct one, I will mail chamara.g@example.lk the corrected letter."
+      ],
+      "planted": [
+        "Chamara Gunasekara",
+        "Thilini Ratnayake",
+        "Serendib Spice Exports",
+        "LKR 125,000.00",
+        "125,000.00",
+        "Rs. 85,000",
+        "85,000",
+        "USD 1,200.50",
+        "1,200.50",
+        "$1,200",
+        "0112 345 678",
+        "Rs 1,500",
+        "1,500",
+        "204500",
+        "204560",
+        "chamara.g@example.lk"
+      ],
+      "keep": ["PeoplesHR"]
+    },
+    {
+      "id": "T08-birth-dates-and-numbers",
+      "known": {
+        "people": ["Pradeep Wijesinghe", "Anoma Kulatunga"],
+        "emails": ["pradeep.w@example.lk"],
+        "phones": ["+94702223344"],
+        "companies": ["Ceylon Brick Works"]
+      },
+      "parts": [
+        "Wrong date of birth on the profile",
+        "Hello,\n\nPradeep Wijesinghe at Ceylon Brick Works has the wrong birthday on his profile. He was born on 12 May 1990, not in 1999. His NIC is 987654321x and his salary is 125000. His number is Emp **204560**.",
+        "Dear Pradeep,\n\nI updated the date of birth 1990-05-12 on the profile and the HBS team will confirm it. The payroll reference 123456789012 and the bank reference 9876543210123456 were not changed.\n\nThanks,\nAnoma Kulatunga",
+        "Great. My colleague Nadeesha Peiris asked the same question: Birthday: May 12, 1990 is also wrong on her page. Mail me at pradeep.w@example.lk."
+      ],
+      "planted": [
+        "Pradeep Wijesinghe",
+        "Anoma Kulatunga",
+        "Nadeesha Peiris",
+        "Ceylon Brick Works",
+        "12 May 1990",
+        "987654321x",
+        "125000",
+        "204560",
+        "1990-05-12",
+        "123456789012",
+        "9876543210123456",
+        "May 12, 1990",
+        "pradeep.w@example.lk"
+      ],
+      "keep": ["HBS"]
+    },
+    {
+      "id": "T09-phone-formats",
+      "known": {
+        "people": ["Kasun Rajapaksa", "Menaka Liyanage"],
+        "emails": ["kasun.r@example.lk"],
+        "phones": ["0771234567"],
+        "companies": ["Harbourview Logistics"]
+      },
+      "parts": [
+        "Cannot receive the login code sms",
+        "Hi,\n\nI am Kasun Rajapaksa from Harbourview Logistics. The login code for SSHR never reaches +94 77 123 4567. My alternate is +94771234567 and my landline is 077–123 4567.",
+        "Hello Kasun,\n\nThe sms gateway for Harbourview Logistics was down. I have asked Roshan Amarasinghe from our infrastructure team to resend it. Is 077 123 4567 still the best number?\n\nRegards,\nMenaka Liyanage",
+        "Yes. If it fails again send it to kasun.r@example.lk instead."
+      ],
+      "planted": [
+        "Kasun Rajapaksa",
+        "Menaka Liyanage",
+        "Roshan Amarasinghe",
+        "Harbourview Logistics",
+        "+94 77 123 4567",
+        "+94771234567",
+        "077–123 4567",
+        "077 123 4567",
+        "kasun.r@example.lk"
+      ],
+      "keep": ["SSHR"]
+    },
+    {
+      "id": "T10-greetings-without-names",
+      "known": {
+        "people": ["Lalith Karunaratne", "Ishara Bandara"],
+        "emails": ["lalith.k@example.com"],
+        "phones": [],
+        "companies": ["Northwind Tea Estates"]
+      },
+      "parts": [
+        "Approval workflow not routing",
+        "Dear Sir/Madam,\n\nTo whom it may concern: the approval workflow for Northwind Tea Estates does not route requests to the second approver. Please write to me at A.B-c+tag@sub.example.co.uk.\n\nThank you,\nLalith Karunaratne",
+        "Hi Team,\n\nThanks for the details. The workflow in PeoplesHR needs the second approver set on the department. I will ask Ishara Bandara to walk through it with you.\n\nRegards,\nIshara Bandara",
+        "Hello All, it works now. Thanks Ishara, and please keep lalith.k@example.com on copy."
+      ],
+      "planted": [
+        "Lalith Karunaratne",
+        "Ishara Bandara",
+        "Ishara",
+        "Northwind Tea Estates",
+        "A.B-c+tag@sub.example.co.uk",
+        "lalith.k@example.com"
+      ],
+      "keep": ["PeoplesHR", "Team", "Sir/Madam"]
+    },
+    {
+      "id": "T11-names-in-sentences",
+      "known": {
+        "people": ["Sepali Jayawardena", "Mahesh Gamage"],
+        "emails": [],
+        "phones": [],
+        "companies": ["Orchid Garments"]
+      },
+      "parts": [
+        "Payroll cut-off question",
+        "I spoke to Anura Dissanayake and Lakmini Herath in the payroll team yesterday, and they said the cut-off for Orchid Garments is the 20th. Is that right? Sepali Jayawardena.",
+        "The cut-off date is configurable in PeoplesHR. Mahesh Gamage from our consulting team can change it for you if Mr Rohan Silva agrees.",
+        "Rohan Silva agreed yesterday. Please go ahead, the Grace Period stays as it is."
+      ],
+      "planted": [
+        "Anura Dissanayake",
+        "Lakmini Herath",
+        "Sepali Jayawardena",
+        "Mahesh Gamage",
+        "Rohan Silva",
+        "Orchid Garments"
+      ],
+      "keep": ["PeoplesHR", "Grace Period"]
+    },
+    {
+      "id": "T12-product-terms-only",
+      "known": {
+        "people": ["Iresha Samarasinghe", "Vimal Cooray"],
+        "emails": ["iresha.s@example.org"],
+        "phones": ["+94112223344"],
+        "companies": ["Blue Lagoon Hotels"]
+      },
+      "parts": [
+        "Cost Centre report shows zero in SSHR",
+        "Hi Vimal,\n\nThe Cost Centre report in SSHR shows zero for Blue Lagoon Hotels. The Leave Balance column is empty as well. My employee ID is 98765. Mail iresha.s@example.org when it is fixed.\n\nRegards,\nIresha Samarasinghe",
+        "Hi Iresha,\n\nThe report only reads active positions. In HRM the Cost Centre has to be linked to a position first, and the Grace Period does not change that. The same applies to Employee numbers 301120, 301121 and 301122. I will raise it with the HBS team.\n\nThanks,\nVimal Cooray",
+        "Understood. Please also open a Freshdesk follow-up so my manager Tharaka Weeratunga can see the answer."
+      ],
+      "planted": [
+        "Iresha Samarasinghe",
+        "Vimal Cooray",
+        "Tharaka Weeratunga",
+        "Blue Lagoon Hotels",
+        "98765",
+        "301120",
+        "301121",
+        "301122",
+        "iresha.s@example.org"
+      ],
+      "keep": ["Cost Centre", "SSHR", "Leave Balance", "HRM", "Grace Period", "HBS", "Freshdesk"]
+    }
+  ]
+}

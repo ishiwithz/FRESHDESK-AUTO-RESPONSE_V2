@@ -5,13 +5,14 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
+from kb_core.config import Settings
 from kb_core.masking import (
     MaskedText,
     Masker,
-    MaskingUnavailableError,
     default_masker,
     issue_masked_text,
 )
+from kb_core.masking.masker import clear_masker_cache
 from tests.support.fake_masker import FakeMasker
 
 
@@ -30,9 +31,16 @@ def test_masked_text_is_immutable() -> None:
         issue_masked_text("x").text = "y"  # type: ignore[misc]
 
 
-def test_default_masker_refuses_until_phase_3() -> None:
-    with pytest.raises(MaskingUnavailableError, match="Phase 3"):
-        default_masker().mask("leave balance")
+def test_default_masker_masks_email(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "kb_core.masking.masker.get_settings",
+        lambda: Settings(_env_file=None, database_url="postgresql://x"),  # type: ignore[call-arg]
+    )
+    clear_masker_cache()
+    try:
+        assert "<EMAIL_1>" in default_masker().mask("a@b.com").text
+    finally:
+        clear_masker_cache()
 
 
 def test_fake_masker_numbers_emails_consistently() -> None:

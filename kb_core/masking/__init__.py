@@ -1,3 +1,5 @@
+from kb_core.masking.allowlist import guide_terms
+from kb_core.masking.masker import Leak, MaskSession, PiiMasker, get_masker
 from kb_core.masking.types import (
     MaskedText,
     Masker,
@@ -7,9 +9,14 @@ from kb_core.masking.types import (
 )
 
 __all__ = [
+    "Leak",
+    "MaskSession",
     "MaskedText",
     "Masker",
     "MaskingUnavailableError",
+    "PiiMasker",
     "default_masker",
+    "get_masker",
+    "guide_terms",
     "issue_masked_text",
 ]

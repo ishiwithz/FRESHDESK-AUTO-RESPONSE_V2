@@ -1,4 +1,4 @@
-"""MaskedText type and the masking hook (the real masker arrives in Phase 3)."""
+"""MaskedText type, the `Masker` protocol and the default masker."""
 
 from dataclasses import dataclass, field
 from typing import NoReturn, Protocol, runtime_checkable
@@ -48,16 +48,11 @@ class Masker(Protocol):
 
 
 class MaskingUnavailableError(RuntimeError):
-    """Raised when masking is requested but no real masker exists yet."""
-
-
-class _UnavailableMasker:
-    def mask(self, text: str) -> MaskedText:
-        raise MaskingUnavailableError(
-            "Masking is not available until Phase 3; search and ticket ingestion "
-            "refuse to send unmasked text to OpenAI."
-        )
+    """Raised when masking cannot run on this machine, e.g. the spaCy model is not installed."""
 
 
 def default_masker() -> Masker:
-    return _UnavailableMasker()
+    """The process-wide masker: the real one, with the hand-kept allow-list only."""
+    from kb_core.masking.masker import get_masker  # masker imports this module
+
+    return get_masker()

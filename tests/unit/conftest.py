@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 
 from kb_core.config import Settings
+from kb_core.masking.allowlist import Allowlist, file_terms
+from kb_core.masking.masker import PiiMasker
 
 
 @pytest.fixture
@@ -25,3 +27,10 @@ def name_analyzer() -> object:
     from kb_core.masking import names
 
     return names.analyzer()
+
+
+@pytest.fixture
+def masker(name_analyzer: object) -> PiiMasker:
+    """The real masker with the hand-kept allow-list and three extra screen terms."""
+    terms = [*file_terms(), "Leave Balance", "Grace Period", "Cost Centre"]
+    return PiiMasker(Allowlist.from_terms(terms))

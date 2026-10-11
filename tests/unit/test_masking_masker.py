@@ -1,0 +1,255 @@
+"""PiiMasker and MaskSession: five layers in one call, one numbering per ticket, local unmask and
+the leak check. Synthetic values only."""
+
+import json
+import logging
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from kb_core.config import Settings
+from kb_core.masking import Leak, MaskedText, Masker, MaskSession, PiiMasker, get_masker
+from kb_core.masking.allowlist import Allowlist
+from kb_core.masking.known import KnownValues
+from kb_core.masking.masker import clear_masker_cache
+
+pytestmark = pytest.mark.usefixtures("name_analyzer")
+
+
+@pytest.fixture(autouse=True)
+def _fresh_masker_cache() -> Any:
+    clear_masker_cache()
+    yield
+    clear_masker_cache()
+
+
+def _settings(patterns_file: Path | None = None) -> Settings:
+    return Settings(  # type: ignore[call-arg]
+        _env_file=None, database_url="postgresql://x", masking_client_patterns_file=patterns_file
+    )
+
+
+def test_session_numbering_across_parts_and_unmask(masker: PiiMasker) -> None:
+    s = masker.session(KnownValues(people=("Nimal Perera",)))
+    a = s.mask("From Nimal Perera: my email is np@example.com").text
+    b = s.mask("Hi Nimal, np@example.com").text
+    assert a == "From <PERSON_1>: my email is <EMAIL_1>" and b == "Hi <PERSON_1>, <EMAIL_1>"
+    assert (
+        s.unmask("Dear <PERSON_1>, we replied to <EMAIL_1>. <PHONE_9>")
+        == "Dear Nimal Perera, we replied to np@example.com. <PHONE_9>"
+    )
+
+
+def test_leaks_found_in_llm_output(masker: PiiMasker) -> None:
+    s = masker.session(KnownValues(people=("Nimal Perera",)))
+    s.mask("Nimal Perera cannot log in")
+    leaks = s.find_leaks("Hi <PERSON_1>, call +94 77 123 4567 or ask Nimal Perera")
+    assert sorted(leak.kind for leak in leaks) == ["PERSON", "PHONE"]
+    assert "Nimal" not in repr(leaks) and "123" not in repr(leaks)
+
+
+def test_mask_never_logs_values(masker: PiiMasker, caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    s = masker.session(KnownValues(people=("Nimal Perera",)))
+    s.mask("salary is 125000, email np@example.com, Nimal Perera")
+    s.find_leaks("np@example.com and Nimal Perera and 125000 again")
+    assert caplog.records, "the masker should log counts at DEBUG"
+    for secret in ("125000", "np@example.com", "Nimal", "Perera"):
+        assert secret not in caplog.text
+
+
+def test_empty_and_long_input(masker: PiiMasker) -> None:
+    assert masker.mask("   ").text == "   "
+    assert masker.mask("").text == ""
+    big = ("Hi Kasun, my NIC is 123456789V and phone 0771234567. " * 400)[:20000]
+    t0 = time.process_time()  # CPU time: a busy machine must not fail the test
+    out = masker.mask(big).text
+    assert time.process_time() - t0 < 5 and "123456789V" not in out
+
+
+def test_mask_returns_issued_masked_text(masker: PiiMasker) -> None:
+    out = masker.mask("a@b.com")
+    assert isinstance(out, MaskedText) and out.text == "<EMAIL_1>"
+    assert isinstance(masker, Masker)
+
+
+def test_masker_mask_starts_numbering_afresh_every_call(masker: PiiMasker) -> None:
+    assert masker.mask("a@b.com and c@d.com").text == "<EMAIL_1> and <EMAIL_2>"
+    assert masker.mask("c@d.com").text == "<EMAIL_1>"
+
+
+def test_all_five_layers_compose() -> None:
+    masker = PiiMasker(Allowlist.from_terms([]), {42: (re.compile(r"\d{4}-HQ"),)})
+    s = masker.session(KnownValues(companies=("Lakeview Apparel",)), company_id=42)
+    out = s.mask(
+        "Hi Kasun, Lakeview Apparel staff (nimal@example.com, badge 0042-HQ) asked about "
+        "ticket 12345678901234."
+    ).text
+    assert out == (
+        "Hi <PERSON_1>, <COMPANY_1> staff (<EMAIL_1>, badge <EMPLOYEE_ID_1>) asked about "
+        "ticket <NUMBER_1>."
+    )
+
+
+def test_client_patterns_apply_only_to_their_company() -> None:
+    masker = PiiMasker(Allowlist.from_terms([]), {42: (re.compile(r"\d{4}-HQ"),)})
+    assert masker.session(company_id=42).mask("badge 0042-HQ").text == "badge <EMPLOYEE_ID_1>"
+    assert masker.session(company_id=7).mask("badge 0042-HQ").text == "badge 0042-HQ"
+    assert masker.session().mask("badge 0042-HQ").text == "badge 0042-HQ"
+
+
+def test_allow_list_keeps_terms_for_layers_two_to_five() -> None:
+    masker = PiiMasker(Allowlist.from_terms(["Grace Period", "Leave Balance", "Form 12345678"]))
+    assert masker.mask("Hi Grace, the Grace Period is over").text == (
+        "Hi <PERSON_1>, the Grace Period is over"
+    )
+    assert masker.mask("Open Leave Balance").text == "Open Leave Balance"
+    assert masker.mask("Use Form 12345678 today").text == "Use Form 12345678 today"
+    assert masker.mask("Use 12345678 today").text == "Use <NUMBER_1> today"
+
+
+def test_a_multi_word_known_value_is_never_allow_listed() -> None:
+    masker = PiiMasker(Allowlist.from_terms(["Grace Period"]))
+    s = masker.session(KnownValues(people=("Grace Period",)))
+    assert s.mask("Ask Grace Period about it").text == "Ask <PERSON_1> about it"
+
+
+def test_a_single_word_known_value_on_the_allow_list_is_skipped() -> None:
+    masker = PiiMasker(Allowlist.from_terms(["Payroll", "HR"]))
+    s = masker.session(KnownValues(people=("Payroll",), companies=("HR",)))
+    assert s.mask("Payroll sent the HR report").text == "Payroll sent the HR report"
+    assert s.mapping == {}
+    assert s.find_leaks("Payroll and HR") == []
+
+
+def test_a_single_word_known_value_is_skipped_only_inside_the_allow_listed_term() -> None:
+    masker = PiiMasker(Allowlist.from_terms(["Grace Period"]))
+    s = masker.session(KnownValues(people=("Grace",)))
+    assert s.mask("Hi Grace, the Grace Period is over").text == (
+        "Hi <PERSON_1>, the Grace Period is over"
+    )
+
+
+def test_a_single_word_known_value_off_the_allow_list_is_masked() -> None:
+    masker = PiiMasker(Allowlist.from_terms(["Payroll"]))
+    s = masker.session(KnownValues(people=("Kasun",)))
+    assert s.mask("Kasun asked Payroll").text == "<PERSON_1> asked Payroll"
+
+
+def test_placeholders_in_the_input_are_never_reused() -> None:
+    masker = PiiMasker(Allowlist.from_terms([]))
+    s = masker.session(KnownValues(people=("Nimal Perera",)))
+    assert s.mask("<PERSON_1> asked, Nimal Perera replied").text == (
+        "<PERSON_1> asked, <PERSON_2> replied"
+    )
+    assert s.unmask("<PERSON_1> / <PERSON_2>") == "<PERSON_1> / Nimal Perera"
+
+
+def test_unmask_replaces_known_placeholders_in_one_pass(masker: PiiMasker) -> None:
+    s = masker.session()
+    s.mask("a@b.com")
+    assert s.unmask("(<EMAIL_1>) <EMAIL_1> <EMAIL_2> <email_1> <EMAIL_1x>") == (
+        "(a@b.com) a@b.com <EMAIL_2> <email_1> <EMAIL_1x>"
+    )
+    assert s.unmask("nothing to do") == "nothing to do"
+
+
+def test_mapping_is_read_only_and_holds_first_surface_forms(masker: PiiMasker) -> None:
+    s = masker.session()
+    s.mask("Mail A@B.com or a@b.com, then c@d.com")
+    assert dict(s.mapping) == {"<EMAIL_1>": "A@B.com", "<EMAIL_2>": "c@d.com"}
+    with pytest.raises(TypeError):
+        s.mapping["<EMAIL_3>"] = "x"  # type: ignore[index]
+
+
+def test_find_leaks_does_not_report_placeholders_or_clean_text(masker: PiiMasker) -> None:
+    s = masker.session(KnownValues(people=("Nimal Perera",)))
+    s.mask("Nimal Perera, np@example.com")
+    assert s.find_leaks("Hi <PERSON_1>, we wrote to <EMAIL_1> and <PHONE_9>.") == []
+    assert s.find_leaks("") == []
+
+
+def test_find_leaks_finds_originals_case_insensitively_and_once(masker: PiiMasker) -> None:
+    s = masker.session()
+    s.mask("Mail np@example.com")
+    leaks = s.find_leaks("NP@example.COM, np@example.com and again Np@Example.com")
+    assert [(leak.kind, leak.value.casefold()) for leak in leaks] == [("EMAIL", "np@example.com")]
+
+
+def test_find_leaks_sees_an_original_next_to_a_placeholder() -> None:
+    masker = PiiMasker(Allowlist.from_terms([]))
+    s = masker.session(KnownValues(people=("Perera",)))
+    s.mask("Mr Perera cannot log in")
+    leaks = s.find_leaks("Dear <PERSON_1> Perera, please try again")
+    assert [leak.kind for leak in leaks] == ["PERSON"]
+
+
+def test_find_leaks_sees_every_form_that_was_masked(masker: PiiMasker) -> None:
+    s = masker.session(KnownValues(people=("Nimal Perera",)))
+    s.mask("Nimal Perera wrote. Hi Nimal, thanks.")
+    assert s.mapping == {"<PERSON_1>": "Nimal Perera"}
+    leaks = s.find_leaks("Please tell <PERSON_1> that Nimal can retry")
+    assert [leak.kind for leak in leaks] == ["PERSON"]
+
+
+def test_find_leaks_runs_layer_one_on_values_never_seen_in_the_ticket(masker: PiiMasker) -> None:
+    s = masker.session(KnownValues(people=("Sanduni Weerasinghe",), emails=("agent@example.com",)))
+    leaks = s.find_leaks("Contact Sanduni Weerasinghe or agent@example.com")
+    assert sorted(leak.kind for leak in leaks) == ["EMAIL", "PERSON"]
+
+
+def test_find_leaks_respects_the_allow_list_for_patterns(masker: PiiMasker) -> None:
+    s = PiiMasker(Allowlist.from_terms(["Form 12345678"])).session()
+    assert s.find_leaks("Open Form 12345678") == []
+    assert [leak.kind for leak in s.find_leaks("Open 12345678")] == ["NUMBER"]
+
+
+def test_leak_repr_hides_the_value() -> None:
+    leak = Leak("PERSON", "Nimal Perera")
+    assert repr(leak) == "Leak(kind='PERSON')" and "Nimal" not in str(leak)
+    assert leak.value == "Nimal Perera" and leak == Leak("PERSON", "Nimal Perera")
+
+
+def test_session_has_no_value_in_its_repr(masker: PiiMasker) -> None:
+    s = masker.session(KnownValues(people=("Nimal Perera",)))
+    s.mask("Nimal Perera")
+    assert isinstance(s, MaskSession) and "Nimal" not in repr(s)
+
+
+def test_get_masker_is_cached_and_loads_client_patterns(tmp_path: Path) -> None:
+    file = tmp_path / "patterns.json"
+    file.write_text(json.dumps({"42": [r"\d{4}-HQ"]}), encoding="utf-8")
+    settings = _settings(file)
+    first = get_masker(settings=settings)
+    assert get_masker(settings=settings) is first
+    assert first.session(company_id=42).mask("badge 0042-HQ").text == "badge <EMPLOYEE_ID_1>"
+    assert first.mask("Hi HBS, hello").text == "Hi HBS, hello"  # allowlist.txt is loaded
+
+
+def test_get_masker_with_a_connection_adds_the_guide_terms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("kb_core.masking.masker.guide_terms", lambda conn: ["Zorbex Wizard"])
+    plain = get_masker(settings=_settings())
+    with_guides = get_masker(object(), settings=_settings())  # type: ignore[arg-type]
+    assert with_guides is not plain
+    assert get_masker(object(), settings=_settings()) is with_guides  # type: ignore[arg-type]
+    assert with_guides.mask("Hi Zorbex Wizard,").text == "Hi Zorbex Wizard,"
+    assert plain.mask("Hi Zorbex Wizard,").text == "Hi <PERSON_1>,"
+
+
+def test_get_masker_fails_closed_when_the_patterns_file_is_missing(tmp_path: Path) -> None:
+    missing = tmp_path / "nope.json"
+    with pytest.raises(ValueError, match="MASKING_CLIENT_PATTERNS_FILE"):
+        get_masker(settings=_settings(missing))
+    with pytest.raises(ValueError, match="MASKING_CLIENT_PATTERNS_FILE"):
+        get_masker(settings=_settings(tmp_path))  # a directory is not a file either
+    assert get_masker(settings=_settings()).mask("a@b.com").text == "<EMAIL_1>"  # nothing cached
+
+
+def test_get_masker_without_a_patterns_file_masks_without_client_patterns() -> None:
+    masker = get_masker(settings=_settings())
+    assert masker.session(company_id=42).mask("badge 0042-HQ").text == "badge 0042-HQ"

@@ -1,6 +1,6 @@
 """Allow-list: product terms that must never be masked (module names, headings, UI labels).
 
-Terms come from the guides (built from the database by the caller) and from the hand-kept
+Terms come from the guides (`guide_terms` reads them from the database) and from the hand-kept
 `allowlist.txt` that ships next to this file. A detected span is covered when it lies wholly
 inside an occurrence of a term in the text, so "Grace" inside "Grace Period" is left alone but
 a lone "Grace" is still masked.
@@ -9,13 +9,31 @@ a lone "Grace" is still masked.
 import re
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from typing import Any
+
+import psycopg
 
 from kb_core.masking.engine import Span
+
+type Conn = psycopg.Connection[dict[str, Any]]
 
 ALLOWLIST_FILE = Path(__file__).parent / "allowlist.txt"
 
 _WORD = re.compile(r"\w+")
 _EDGE_PUNCTUATION = re.compile(r"^\W+|\W+$")
+
+_ROOT_HEADING = "peopleshr"  # first part of every guide heading path; says nothing about a screen
+_PATH_SEPARATOR = " > "
+_SECTION_NUMBER = re.compile(r"^\d+(?:\.\d+)*\.?\s+")  # "8.1 ", "3.3.1. ", "12 "
+_BOLD = re.compile(r"\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*")  # Markdown bold; not "** this **"
+_MAX_BOLD_WORDS = 6  # a longer bold run is a sentence, not a UI label
+_MIN_TERM_LENGTH = 3  # a 1-2 letter term would exempt spans inside ordinary words and names
+
+_ACTIVE_GUIDE_CHUNKS = (
+    "SELECT c.heading_path, c.content FROM kb_chunks c "
+    "JOIN kb_documents d ON d.id = c.document_id "
+    "WHERE c.is_active AND d.status = 'active' AND d.source_type = 'guide'"
+)
 
 
 def _is_word_char(char: str) -> bool:
@@ -99,3 +117,40 @@ def file_terms(path: Path = ALLOWLIST_FILE) -> list[str]:
         if term and not term.startswith("#"):
             terms.append(term)
     return terms
+
+
+def _usable_term(raw: str) -> str | None:
+    """The cleaned term, or None if it is too short or holds no letter ("8.1", "ID", "--")."""
+    term = _clean_term(raw)
+    if len(term) < _MIN_TERM_LENGTH or not any(char.isalpha() for char in term):
+        return None
+    return term
+
+
+def chunk_terms(heading_path: str | None, content: str) -> list[str]:
+    """Allow-list terms of one guide chunk: its heading parts and its short bold runs.
+
+    The root "PeoplesHR" and the leading section number ("8.1 Leave Entry" gives "Leave Entry")
+    are dropped, and so is any term shorter than 3 characters or without a letter.
+    """
+    candidates = []
+    for part in (heading_path or "").split(_PATH_SEPARATOR):
+        part = _SECTION_NUMBER.sub("", part.strip())
+        if part.casefold() != _ROOT_HEADING:
+            candidates.append(part)
+    candidates.extend(run for run in _BOLD.findall(content) if len(run.split()) <= _MAX_BOLD_WORDS)
+    usable = (_usable_term(raw) for raw in candidates)
+    return [term for term in usable if term is not None]
+
+
+def guide_terms(conn: Conn) -> list[str]:
+    """Module names, headings and bold UI terms of the active guides, sorted, one per spelling."""
+    terms: dict[str, str] = {}
+    for row in conn.execute("SELECT name FROM modules"):
+        term = _usable_term(row["name"])
+        if term is not None:
+            terms.setdefault(term.casefold(), term)
+    for row in conn.execute(_ACTIVE_GUIDE_CHUNKS):
+        for term in chunk_terms(row["heading_path"], row["content"]):
+            terms.setdefault(term.casefold(), term)
+    return sorted(terms.values())
