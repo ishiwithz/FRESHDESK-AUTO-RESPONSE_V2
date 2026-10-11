@@ -16,7 +16,9 @@ from guide_ingestor.scan import (
     SCAN_LOCK_KEY,
     GuidesFolderMissingError,
     MassRemovalError,
+    Rebuild,
     ScanSummary,
+    UnknownModuleError,
     run_scan,
 )
 from kb_core.ai import AIFatalError, AIRetryableError
@@ -266,6 +268,71 @@ def test_model_change_reindexes(kb: Conn, settings: Settings) -> None:
         old, new = _documents(kb, source_id)
         assert (old["status"], new["status"], new["version"]) == ("inactive", "active", 2)
         assert {c["embedding_model"] for c in _chunks(kb, new["id"])} == {"fake-embedding-v2@1024"}
+
+
+# --- rebuild (decision 61) ---------------------------------------------------------------------
+
+
+def test_rebuild_makes_a_new_version_of_unchanged_guides(kb: Conn, settings: Settings) -> None:
+    parser = FakeParser()  # the same image bytes as the first scan: descriptions are cached
+    _scan(kb, settings, parser=parser)
+    ai = FakeAI()
+
+    summary = _scan(kb, settings, ai, parser, rebuild=Rebuild())
+
+    assert _counts(summary) == (2, 0, 0, 0, 0)
+    assert ai.describe_inputs == []  # cached descriptions reused
+    assert len(ai.embed_text_inputs) == 4
+    for source_id in (ABS, PAY):
+        old, new = _documents(kb, source_id)
+        assert (old["version"], old["status"], old["status_reason"]) == (
+            1,
+            "inactive",
+            "superseded",
+        )
+        assert (new["version"], new["status"]) == (2, "active")
+        assert new["content_hash"] == old["content_hash"]  # same file, no unique key hit
+        assert all(not c["is_active"] for c in _chunks(kb, old["id"]))  # kept, never deleted
+        assert all(c["is_active"] for c in _chunks(kb, new["id"]))
+    assert _items(kb, summary.run_id) == {ABS: ("indexed", "rebuild"), PAY: ("indexed", "rebuild")}
+
+    again = _scan(kb, settings, parser=parser)
+    assert _counts(again) == (0, 2, 0, 0, 0)  # a plain scan after it: unchanged
+
+
+def test_rebuild_of_one_module_takes_its_country_variants(kb: Conn, settings: Settings) -> None:
+    variant = "HBS-HRM-PAY-PHIL-UGD.pdf"
+    write_guide(settings.guides_dir / "Payroll - Philippines" / variant, standard_body("pay"))
+    _scan(kb, settings)
+
+    summary = _scan(kb, settings, rebuild=Rebuild(frozenset({"PAY"})))
+
+    assert _counts(summary) == (2, 1, 0, 0, 0)
+    items = _items(kb, summary.run_id)
+    assert items == {
+        ABS: ("unchanged", None),
+        PAY: ("indexed", "rebuild"),
+        variant: ("indexed", "rebuild"),
+    }
+    assert [d["version"] for d in _documents(kb, variant)] == [1, 2]
+    assert [d["version"] for d in _documents(kb, ABS)] == [1]
+
+
+def test_rebuild_of_an_unknown_module_fails_the_run(kb: Conn, settings: Settings) -> None:
+    _scan(kb, settings)
+    parser = FakeParser()
+
+    with pytest.raises(UnknownModuleError, match="module code XYZ"):
+        _scan(kb, settings, parser=parser, rebuild=Rebuild(frozenset({"XYZ", "PAY"})))
+
+    run = kb.execute("SELECT * FROM ingestion_runs ORDER BY id DESC LIMIT 1").fetchone()
+    assert run is not None
+    assert (run["status"], run["error"]) == (
+        "failed",
+        "UnknownModuleError: no guide in GUIDES_DIR has the module code XYZ",
+    )
+    assert parser.parsed == []
+    assert [d["version"] for d in _documents(kb, PAY)] == [1]
 
 
 # --- failures ----------------------------------------------------------------------------------

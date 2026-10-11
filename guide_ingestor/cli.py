@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import closing
+from typing import Annotated
 from zoneinfo import ZoneInfo
 
 import typer
@@ -16,7 +17,9 @@ from guide_ingestor.present import format_results
 from guide_ingestor.scan import (
     GuidesFolderMissingError,
     MassRemovalError,
+    Rebuild,
     ScanSummary,
+    UnknownModuleError,
     require_guides_dir,
     run_scan,
 )
@@ -34,12 +37,21 @@ log = logging.getLogger(__name__)
 MISFIRE_GRACE_SECONDS = 3600  # a scan missed by up to an hour (host asleep, restart) still runs
 
 
-def _scan_now(settings: Settings, *, allow_removals: bool = False) -> ScanSummary:
+def _scan_now(
+    settings: Settings, *, allow_removals: bool = False, rebuild: Rebuild | None = None
+) -> ScanSummary:
     """One scan on its own autocommit connection (decision 23). The scheduled job never allows
-    mass removals (decision 60)."""
+    mass removals and never rebuilds (decisions 60, 61)."""
     ai = get_ai_client(settings)
     with closing(connect(settings.database_url, autocommit=True)) as conn:
-        return run_scan(conn, settings, ai, PyMuPdf4LlmParser(), allow_removals=allow_removals)
+        return run_scan(
+            conn,
+            settings,
+            ai,
+            PyMuPdf4LlmParser(),
+            allow_removals=allow_removals,
+            rebuild=rebuild,
+        )
 
 
 def scheduled_scan(settings: Settings) -> None:
@@ -69,6 +81,12 @@ def build_scheduler(settings: Settings) -> BlockingScheduler:
     return scheduler
 
 
+def _rebuild_selection(codes: list[str] | None) -> Rebuild:
+    """Every guide, or the guides of these module codes (case-insensitive)."""
+    modules = frozenset(code.strip().upper() for code in codes or [] if code.strip())
+    return Rebuild(modules or None)
+
+
 @app.command()
 def serve() -> None:
     """Run the nightly guide scan scheduler."""
@@ -85,17 +103,39 @@ def scan(
         "--allow-removals",
         help="Inactivate removed guides even when more than half of the active guides are gone.",
     ),
+    rebuild: bool = typer.Option(
+        False,
+        "--rebuild",
+        help="Build a new version of the guides even when unchanged (cached image descriptions "
+        "are reused).",
+    ),
+    guide: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--guide",
+            metavar="CODE",
+            help="With --rebuild: only the guides of this module code, country variants "
+            "included (repeatable, any case).",
+        ),
+    ] = None,
 ) -> None:
     """Scan the guides folder now."""
     s = get_settings()
     configure_logging(s.log_level)
+    if guide and not rebuild:
+        typer.echo("--guide selects guides to rebuild; use it with --rebuild.", err=True)
+        raise typer.Exit(2)
     try:
         require_guides_dir(s.guides_dir)
     except GuidesFolderMissingError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from None
+    selection = _rebuild_selection(guide) if rebuild else None
     try:
-        summary = _scan_now(s, allow_removals=allow_removals)
+        summary = _scan_now(s, allow_removals=allow_removals, rebuild=selection)
+    except UnknownModuleError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(2) from None
     except (DuplicateGuideError, MassRemovalError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from None

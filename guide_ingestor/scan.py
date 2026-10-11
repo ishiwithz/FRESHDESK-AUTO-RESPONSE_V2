@@ -6,7 +6,8 @@ embedding model match the active version, and then it is neither parsed nor sent
 guide failing is recorded with a short reason and the scan goes on (decision 47); a guide whose
 file is gone becomes inactive (`file_removed`), never deleted (rule 6). A scan that would
 inactivate more than half of the active guides refuses to run unless removals are allowed
-(decision 60).
+(decision 60). A rebuild builds the selected guides again although they are unchanged, as a new
+version that reuses the cached image descriptions (decision 61).
 """
 
 import hashlib
@@ -41,6 +42,7 @@ log = logging.getLogger(__name__)
 
 SCAN_LOCK_KEY = 72_000_001
 UNMATCHED_DETAIL = "name does not match GUIDE_FILE_PATTERN"
+REBUILD_DETAIL = "rebuild"  # an `indexed` item that was built again although unchanged
 _OUTCOMES = ("indexed", "unchanged", "inactivated", "skipped", "failed")
 _STATS = (
     *_OUTCOMES,
@@ -61,6 +63,10 @@ class MassRemovalError(RuntimeError):
     """The scan would inactivate more than half of the active guides (decision 60)."""
 
 
+class UnknownModuleError(ValueError):
+    """A rebuild names a module code that no guide in GUIDES_DIR has (decision 61)."""
+
+
 # Errors whose message is written for people and holds no guide text; any other error is
 # reported by its type only (a database error can quote the row it refused).
 _READABLE_ERRORS = (
@@ -69,8 +75,20 @@ _READABLE_ERRORS = (
     GuideBuildError,
     DuplicateGuideError,
     MassRemovalError,
+    UnknownModuleError,
     OSError,
 )
+
+
+@dataclass(frozen=True)
+class Rebuild:
+    """Guides a scan builds again although unchanged (decision 61): every guide in GUIDES_DIR,
+    or every guide of the given module codes, country variants included."""
+
+    modules: frozenset[str] | None = None  # upper-case module codes; None: every guide
+
+    def selects(self, guide: GuideFile) -> bool:
+        return self.modules is None or guide.module_code in self.modules
 
 
 @dataclass
@@ -95,19 +113,29 @@ def run_scan(
     parser: PdfParser,
     *,
     allow_removals: bool = False,
+    rebuild: Rebuild | None = None,
 ) -> ScanSummary:
     """One scan under the scan lock, recorded in `ingestion_runs` and `ingestion_items`.
 
     The run is `succeeded` when every file was handled (failed guides are counted in its stats);
     it is `failed`, and the error is raised, when the scan itself stops (no guides folder,
     duplicate file names, more than half of the active guides gone without `allow_removals`, a
-    database error).
+    rebuild of a module code no guide has, a database error).
     """
     with _scan_lock(conn):
         run_id = start_run(conn, "guide", "scan")
         counts: Counter[str] = Counter()
         try:
-            _scan(conn, run_id, settings, ai, parser, counts, allow_removals=allow_removals)
+            _scan(
+                conn,
+                run_id,
+                settings,
+                ai,
+                parser,
+                counts,
+                allow_removals=allow_removals,
+                rebuild=rebuild,
+            )
         except Exception as exc:
             if not conn.broken:
                 finish_run(conn, run_id, "failed", _stats(counts), _reason(exc))
@@ -136,10 +164,13 @@ def _scan(
     counts: Counter[str],
     *,
     allow_removals: bool,
+    rebuild: Rebuild | None,
 ) -> None:
     require_guides_dir(settings.guides_dir)
     pattern = re.compile(settings.guide_file_pattern)
     guides, unmatched = discover_guides(settings.guides_dir, pattern)
+    if rebuild is not None:
+        _require_known_modules(rebuild, guides)
     if not allow_removals:
         _refuse_mass_removal(conn, guides, settings.guides_dir)
     _upsert_modules(conn, guides)
@@ -147,7 +178,8 @@ def _scan(
         name = path.relative_to(settings.guides_dir).as_posix()
         _record(conn, run_id, name, "skipped", counts, UNMATCHED_DETAIL)
     for guide in guides:
-        _scan_guide(conn, run_id, guide, settings, ai, parser, counts)
+        forced = rebuild is not None and rebuild.selects(guide)
+        _scan_guide(conn, run_id, guide, settings, ai, parser, counts, forced=forced)
     for source_id in sorted(active_source_ids(conn, "guide") - {g.source_id for g in guides}):
         if inactivate(conn, "guide", source_id, "file_removed"):
             _record(conn, run_id, source_id, "inactivated", counts)
@@ -164,6 +196,12 @@ def _refuse_mass_removal(conn: Conn, guides: Sequence[GuideFile], guides_dir: Pa
             "files (more than half): check GUIDES_DIR or run `scan --allow-removals` "
             f"({guides_dir})"
         )
+
+
+def _require_known_modules(rebuild: Rebuild, guides: Sequence[GuideFile]) -> None:
+    unknown = sorted((rebuild.modules or frozenset()) - {guide.module_code for guide in guides})
+    if unknown:
+        raise UnknownModuleError(f"no guide in GUIDES_DIR has the module code {', '.join(unknown)}")
 
 
 def _upsert_modules(conn: Conn, guides: Sequence[GuideFile]) -> None:
@@ -194,10 +232,13 @@ def _scan_guide(
     ai: AIClient,
     parser: PdfParser,
     counts: Counter[str],
+    *,
+    forced: bool = False,
 ) -> None:
+    """Index the guide unless it is unchanged; `forced` (a rebuild) indexes it anyway."""
     try:
         data = guide.path.read_bytes()
-        if _unchanged(conn, guide.source_id, hashlib.sha256(data).hexdigest(), ai):
+        if not forced and _unchanged(conn, guide.source_id, hashlib.sha256(data).hexdigest(), ai):
             _record(conn, run_id, guide.source_id, "unchanged", counts)
             return
         version = build_guide(conn, ai, parser, guide, data, settings)
@@ -218,7 +259,8 @@ def _scan_guide(
     counts["undescribed_images"] += version.undescribed_images
     counts["no_revision_cut"] += version.no_revision_cut
     counts["no_contents_start"] += version.no_contents_start
-    _record(conn, run_id, guide.source_id, "indexed", counts, chunks=len(version.chunks))
+    detail = REBUILD_DETAIL if forced else None
+    _record(conn, run_id, guide.source_id, "indexed", counts, detail, chunks=len(version.chunks))
 
 
 def _unchanged(conn: Conn, source_id: str, digest: str, ai: AIClient) -> bool:

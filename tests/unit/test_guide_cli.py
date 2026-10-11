@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 import guide_ingestor.cli as cli
 from guide_ingestor.naming import DuplicateGuideError
-from guide_ingestor.scan import MassRemovalError, ScanSummary
+from guide_ingestor.scan import MassRemovalError, Rebuild, ScanSummary, UnknownModuleError
 from kb_core.config import Settings
 from kb_core.masking import MaskingUnavailableError
 from kb_core.search import SearchResult
@@ -123,7 +123,7 @@ def test_scan_prints_the_summary(
     )
     [((used_conn, used_settings, ai, _parser), options)] = scans.calls
     assert used_conn is conn and used_settings is wired and isinstance(ai, FakeAI)
-    assert options == {"allow_removals": False}
+    assert options == {"allow_removals": False, "rebuild": None}
     assert connections.calls == [("postgresql://unused", True)]
     conn.close.assert_called_once_with()
 
@@ -177,7 +177,7 @@ def test_scan_allow_removals_is_passed_on(wired: Settings, monkeypatch: pytest.M
     assert options["allow_removals"] is True
 
 
-def test_the_scheduled_scan_never_allows_removals(
+def test_the_scheduled_scan_never_allows_removals_or_rebuilds(
     wired: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(cli, "connect", Connections(Mock()))
@@ -188,7 +188,53 @@ def test_the_scheduled_scan_never_allows_removals(
     job.func(*job.args, **job.kwargs)
 
     [(_, options)] = scans.calls
-    assert options == {"allow_removals": False}
+    assert options == {"allow_removals": False, "rebuild": None}
+
+
+@pytest.mark.parametrize(
+    ("args", "rebuild"),
+    [
+        (["--rebuild"], Rebuild(None)),
+        (["--rebuild", "--guide", "pay"], Rebuild(frozenset({"PAY"}))),
+        (["--rebuild", "--guide", " Abs ", "--guide", "TNA"], Rebuild(frozenset({"ABS", "TNA"}))),
+    ],
+)
+def test_scan_rebuild_selects_guides_by_module_code(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch, args: list[str], rebuild: Rebuild
+) -> None:
+    monkeypatch.setattr(cli, "connect", Connections(Mock()))
+    scans = Scans()
+    monkeypatch.setattr(cli, "run_scan", scans)
+
+    result = runner.invoke(cli.app, ["scan", *args])
+
+    assert result.exit_code == 0, result.output
+    [(_, options)] = scans.calls
+    assert options == {"allow_removals": False, "rebuild": rebuild}
+
+
+def test_scan_guide_without_rebuild_is_refused(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "run_scan", _refuse)
+
+    result = runner.invoke(cli.app, ["scan", "--guide", "PAY"])
+
+    assert result.exit_code == 2
+    assert result.stderr == "--guide selects guides to rebuild; use it with --rebuild.\n"
+
+
+def test_scan_rebuild_of_an_unknown_module_exits_2(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "connect", Connections(Mock()))
+    error = UnknownModuleError("no guide in GUIDES_DIR has the module code XYZ")
+    monkeypatch.setattr(cli, "run_scan", Scans(error=error))
+
+    result = runner.invoke(cli.app, ["scan", "--rebuild", "--guide", "xyz"])
+
+    assert result.exit_code == 2
+    assert result.stderr == "no guide in GUIDES_DIR has the module code XYZ\n"
 
 
 def test_serve_verifies_models_before_scheduling_and_does_not_connect(
