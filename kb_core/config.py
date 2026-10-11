@@ -62,6 +62,7 @@ class Settings(BaseSettings):
     cleanup_day_of_month: int = Field(default=1, ge=1, le=28)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     guide_request_poll_seconds: int = Field(default=30, ge=5)
+    masking_client_patterns_file: Path | None = None
     admin_ui_bind: str = "127.0.0.1"
     admin_ui_port: int = Field(default=8080, ge=1, le=65535)
     admin_default_password: SecretStr | None = None

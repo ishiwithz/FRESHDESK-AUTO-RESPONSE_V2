@@ -1,0 +1,93 @@
+"""Layer 4: people's names.
+
+Two detectors feed this layer:
+* Presidio with the spaCy `en_core_web_lg` model finds names in running text;
+* a salutation rule finds the names a language model often misses: one to three capitalised words
+  straight after "Hi", "Hello", "Dear" or "Attn:", or on the line after a closing such as
+  "Regards," or "Thanks,".
+
+Both only produce `Span`s. The text is never logged, and the model runs on this machine.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from functools import cache
+from typing import TYPE_CHECKING
+
+from kb_core.masking.engine import Kind, Span
+from kb_core.masking.types import MaskingUnavailableError
+
+if TYPE_CHECKING:
+    from presidio_analyzer import AnalyzerEngine
+
+KIND: Kind = "PERSON"
+LAYER = 4
+MIN_SCORE = 0.6
+
+_MODEL = "en_core_web_lg"
+_LANGUAGE = "en"
+
+_LETTER = r"[^\W\d_]"
+_UPPER = "[A-ZÀ-ÖØ-Þ]"
+# A capitalised word of two letters or more, with inner ' or - ("D'Silva", "Anne-Marie").
+_WORD = rf"{_UPPER}(?:{_LETTER}|['\u2019-]{_LETTER}){_LETTER}*(?:['\u2019-]{_LETTER}+)*"
+_BLANKS = r"[ \t\u00a0]"
+_NAME = rf"{_WORD}(?:{_BLANKS}+{_WORD}){{0,2}}"
+
+_GREETING = re.compile(
+    rf"(?<!\w)(?:(?i:hi|hello|dear){_BLANKS}+|(?i:attn):{_BLANKS}*)(?P<name>{_NAME})"
+)
+_CLOSING = re.compile(
+    rf"^{_BLANKS}*(?i:best{_BLANKS}+regards|regards|thank{_BLANKS}+you|thanks)"
+    rf"{_BLANKS}*,{_BLANKS}*\r?\n{_BLANKS}*(?P<name>{_NAME})",
+    re.MULTILINE,
+)
+
+
+@cache
+def analyzer() -> AnalyzerEngine:
+    """Presidio on spaCy `en_core_web_lg`, built once per process (a few seconds, about 1 GB)."""
+    import spacy.util
+    from presidio_analyzer import AnalyzerEngine, RecognizerRegistry
+    from presidio_analyzer.nlp_engine import NlpEngineProvider
+    from presidio_analyzer.predefined_recognizers import SpacyRecognizer
+
+    if not spacy.util.is_package(_MODEL):  # Presidio would try to download it
+        raise MaskingUnavailableError(f"The spaCy model {_MODEL} is not installed; run uv sync.")
+    # Presidio reports its set-up at INFO; keep that out of the application's logs.
+    logging.getLogger("presidio-analyzer").setLevel(logging.ERROR)
+    nlp_engine = NlpEngineProvider(
+        nlp_configuration={
+            "nlp_engine_name": "spacy",
+            "models": [{"lang_code": _LANGUAGE, "model_name": _MODEL}],
+        }
+    ).create_engine()
+    registry = RecognizerRegistry(supported_languages=[_LANGUAGE])
+    registry.add_recognizer(SpacyRecognizer(supported_language=_LANGUAGE))
+    return AnalyzerEngine(registry=registry, nlp_engine=nlp_engine, supported_languages=[_LANGUAGE])
+
+
+def salutations(text: str) -> list[Span]:
+    """Names after a greeting or a closing; needs no model."""
+    return [
+        Span(m.start("name"), m.end("name"), KIND, LAYER)
+        for rule in (_GREETING, _CLOSING)
+        for m in rule.finditer(text)
+    ]
+
+
+def _model_names(text: str) -> list[Span]:
+    results = analyzer().analyze(
+        text=text, language=_LANGUAGE, entities=["PERSON"], score_threshold=MIN_SCORE
+    )
+    return [Span(r.start, r.end, KIND, LAYER) for r in results]
+
+
+def find(text: str) -> list[Span]:
+    """Layer-4 PERSON spans in text order; a name both detectors find is one span."""
+    if not text.strip():
+        return []
+    spans = set(_model_names(text)) | set(salutations(text))
+    return sorted(spans, key=lambda s: (s.start, s.end))

@@ -1,0 +1,73 @@
+"""Layer 3: per-client regular expressions for employee numbers.
+
+The file is JSON shaped `{"42": ["EMP\\d{5}"]}`: the Freshdesk company id, then its regexes. They
+are written by the owner, who knows how each client numbers its staff. A bad file stops the load
+with an error that names the company id and the pattern's position, never the regex text.
+"""
+
+import json
+import logging
+import re
+from collections.abc import Sequence
+from pathlib import Path
+
+from kb_core.masking.engine import Kind, Span
+
+KIND: Kind = "EMPLOYEE_ID"
+LAYER = 3
+
+log = logging.getLogger(__name__)
+
+
+def _compile(company: int, index: int, source: object) -> re.Pattern[str]:
+    if not isinstance(source, str):
+        raise ValueError(f"company {company}: pattern {index} is not a string")
+    if not source:
+        raise ValueError(f"company {company}: pattern {index} is empty")
+    try:
+        return re.compile(source)
+    except re.error as exc:
+        raise ValueError(
+            f"company {company}: pattern {index} is not a valid regular expression ({exc.msg})"
+        ) from None
+
+
+def _company_id(key: str) -> int:
+    if not re.fullmatch(r"[0-9]+", key):
+        raise ValueError(f"company id {key!r} is not a whole number")
+    return int(key)
+
+
+def load(path: Path | None) -> dict[int, tuple[re.Pattern[str], ...]]:
+    """Company id -> compiled patterns. `None`, or a file that is not there, gives `{}`."""
+    if path is None:
+        return {}
+    if not path.is_file():
+        log.warning("masking client patterns file not found", extra={"file": path.name})
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"client patterns file is not valid JSON ({exc.msg})") from None
+    if not isinstance(data, dict):
+        raise ValueError("client patterns file must be a JSON object of company id -> list")
+
+    loaded: dict[int, tuple[re.Pattern[str], ...]] = {}
+    for key, sources in data.items():
+        company = _company_id(key)
+        if company in loaded:
+            raise ValueError(f"company {company} appears twice")
+        if not isinstance(sources, list):
+            raise ValueError(f"company {company}: expected a list of regular expressions")
+        loaded[company] = tuple(_compile(company, i, source) for i, source in enumerate(sources))
+    return loaded
+
+
+def find(text: str, patterns: Sequence[re.Pattern[str]]) -> list[Span]:
+    """Every non-empty match of every pattern, as an EMPLOYEE_ID span."""
+    return [
+        Span(m.start(), m.end(), KIND, LAYER)
+        for pattern in patterns
+        for m in pattern.finditer(text)
+        if m.end() > m.start()
+    ]

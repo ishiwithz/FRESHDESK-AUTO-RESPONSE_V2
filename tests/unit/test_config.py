@@ -50,6 +50,7 @@ def test_defaults_match_spec(clean_env: None) -> None:
     assert (s.admin_ui_session_idle_minutes, s.admin_ui_session_max_hours) == (60, 12)
     assert (s.admin_ui_lockout_attempts, s.admin_ui_lockout_minutes) == (5, 15)
     assert s.admin_ui_trusted_proxies == []
+    assert s.masking_client_patterns_file is None
     assert (
         s.openai_api_key is None and s.openai_base_url is None and s.admin_default_password is None
     )
@@ -72,6 +73,16 @@ def test_env_example_loads(clean_env: None) -> None:
     assert s.openai_base_url is None and s.admin_ui_trusted_proxies == []
     assert s.admin_default_password is not None
     assert s.admin_default_password.get_secret_value() == "admin123"
+
+
+def test_masking_client_patterns_file_is_a_path_and_empty_means_none(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("MASKING_CLIENT_PATTERNS_FILE", "")
+    assert Settings(_env_file=None, database_url=URL).masking_client_patterns_file is None  # type: ignore[call-arg]
+    monkeypatch.setenv("MASKING_CLIENT_PATTERNS_FILE", "./config/client_patterns.json")
+    s = Settings(_env_file=None, database_url=URL)  # type: ignore[call-arg]
+    assert s.masking_client_patterns_file == Path("./config/client_patterns.json")
 
 
 def test_guide_pattern_allows_country_group(clean_env: None) -> None:

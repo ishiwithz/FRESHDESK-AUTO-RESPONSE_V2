@@ -564,6 +564,7 @@ GUIDE_SCAN_TIME=01:30
 CLEANUP_DAY_OF_MONTH=1
 LOG_LEVEL=INFO
 GUIDE_REQUEST_POLL_SECONDS=30
+MASKING_CLIENT_PATTERNS_FILE=   # optional JSON file {"<company id>": ["<regex>"]}: employee-number patterns, layer 3
 
 # Guide admin UI (kb-admin) — §4.7
 ADMIN_UI_BIND=127.0.0.1          # set to the address the company reverse proxy reaches
