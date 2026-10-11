@@ -128,6 +128,25 @@ EDGE_NEAR_MISS = [
     "EPF 8 percent",
     "Staff meeting 2026",
     "Employees 3000 joined",
+    "3 employees and 2 managers",
+    "V 10.4.12",
+    "total 12345.6789",
+    "on 15.10.2026",
+    "at 05.10.2026 14:30",
+    "pay 3 employees",
+    "pay 300 employees",
+    "basic rules for 2026",
+    "wages for 2025",
+    "pay run for 1999",
+    "bonus 12 days",
+    "code 4 of 7",
+    "Pay element 1001 is missing",
+    "the pay run 202610 failed",
+    "Allowance code 200 is missing",
+    "bonus type 100 is missing",
+    "gross to net grade 300 fails",
+    "leave 01.10.2026-05.10.2026",
+    "leave 2026-10-06-2026-10-07",
 ]
 
 # The same kinds of value written the way mail clients write them: no-break and other Unicode
@@ -161,6 +180,13 @@ MORE_MUST_MASK = [
     ("PHONE", "1 555 123 4567"),
     ("PHONE", "+1 (555) 123-4567"),
     ("PHONE", "+94 (0) 77 123 4567"),
+    ("PHONE", "077.123.4567"),
+    ("PHONE", "+94.77.123.4567"),
+    ("PHONE", "555.123.4567"),
+    ("PHONE", "94.77.123.4567"),
+    ("PHONE", "+94 11 2 345 678"),
+    ("PHONE", "011.2345678"),
+    ("PHONE", "+94.112345678"),
     ("AMOUNT", "Rs. 85,000/-"),
     ("AMOUNT", "Rs. 85,000/="),
     ("AMOUNT", "Rs.85,000"),
@@ -171,9 +197,25 @@ MORE_MUST_MASK = [
     ("AMOUNT", "salary: 85,000"),
     ("AMOUNT", "basic salary 85,000"),
     ("AMOUNT", "allowances of 7,500.50"),
+    ("AMOUNT", "Rs 50"),
+    ("AMOUNT", "Rs. 5"),
+    ("AMOUNT", "$5"),
+    ("AMOUNT", "B$ 7"),
+    ("AMOUNT", "Tk 20"),
+    ("AMOUNT", "Rp 500"),
+    ("AMOUNT", "Rf 40.50"),
+    ("AMOUNT", "net pay 98,500.00"),
+    ("AMOUNT", "bonus was 15000"),
+    ("AMOUNT", "wage 12,000"),
+    ("AMOUNT", "wages: 90,000"),
+    ("AMOUNT", "gross 150000"),
+    ("AMOUNT", "pay 85000"),
+    ("AMOUNT", "OT amount 4,500"),
+    ("AMOUNT", "overtime amount 4500"),
     ("NATIONAL_ID", "94-77-123-4567"),
     ("NATIONAL_ID", "PO12345"),
     ("NATIONAL_ID", "ID_123456"),
+    ("NATIONAL_ID", "12.345.678.9.012.345"),
     ("DOB", "D.O.B. 12.05.1990"),
     ("DOB", "Date of Birth - 12-May-1990"),
     ("DOB", "birthdate: 12th of May, 1990"),
@@ -187,6 +229,13 @@ MORE_MUST_MASK = [
     ("EMPLOYEE_ID", "Employee ID is 98765"),
     ("EMPLOYEE_ID", "Employee number - 204500 - 204560"),
     ("EMPLOYEE_ID", "emp. no 1234"),
+    ("EMPLOYEE_ID", "Employee numbers 1001, 1002 and 1003"),
+    ("EMPLOYEE_ID", "Employee numbers 1001, 1002, and 1003"),
+    ("EMPLOYEE_ID", "Emp 2045 & 2046"),
+    ("EMPLOYEE_ID", "EPF 12345/12346"),
+    ("EMPLOYEE_ID", "Employee 4521 and 4522"),
+    ("EMPLOYEE_ID", "Emp 1001, 1003-1005 and 1007"),
+    ("EMPLOYEE_ID", "Staff ID 3001 / 3002 / 3003"),
     ("NUMBER", "12345678"),
     ("NUMBER", "94771234567"),
 ]
@@ -364,6 +413,12 @@ HOSTILE = [
     "a" * 30000,
     "Emp" + " " * 30000 + "x",
     "Emp " * 7000,
+    "Emp 123, " * 6000,
+    "Emp 123/" * 6000,
+    "salary a " * 5000,
+    "pay of the " * 4000,
+    "+94 1 " * 8000,
+    "077.1" * 8000,
     "salary " * 5000,
     "Rs " * 8000,
     "Rs 1," * 6000,
@@ -380,3 +435,58 @@ def test_hostile_input_stays_fast(text: str) -> None:
     for module in ALL_MODULES:
         module.find(text)
     assert time.perf_counter() - started < 3.0
+
+
+def test_pay_word_with_other_words_between_masks_only_the_amount() -> None:
+    cases = {
+        "The salary of Nimal is 125,000 this year.": ["125,000"],
+        "Her net pay for the month was 98,500.": ["98,500"],
+        "bonus paid to Nimal in April 15000 gross": ["15000"],
+        "Nimal\u2019s basic salary now is Rs 85,000/-": ["Rs 85,000/-"],
+        "salary is Rs 85,000": ["Rs 85,000"],
+    }
+    for text, expected in cases.items():
+        assert [text[s.start : s.end] for s in money.find(text)] == expected, text
+
+
+def test_pay_word_reaches_five_words_not_six() -> None:
+    assert money.find("bonus paid to Nimal in April 15000") != []
+    assert money.find("bonus paid to Nimal in April again 15000") == []
+
+
+def test_a_year_alone_is_not_an_amount_but_a_grouped_number_is() -> None:
+    assert money.find("basic rules for 2026") == []
+    assert money.find("salary is 2026") == []
+    text = "salary for March 2026 was 125,000"
+    assert [text[s.start : s.end] for s in money.find(text)] == ["125,000"]
+
+
+def test_a_currency_symbol_takes_any_number_a_code_needs_three_digits() -> None:
+    for text in ("Rs 50", "$5", "Rs. 5.50"):
+        assert money.find(text) != [], text
+    for text in ("PHP 8", "USD 5", "LKR 50"):
+        assert money.find(text) == [], text
+
+
+def test_employee_numbers_in_a_list_are_all_masked_and_the_rest_is_not() -> None:
+    text = "Employee numbers 1001, 1002 and 1003 were moved to 2 teams, 3 employees and 2 managers."
+    assert [text[s.start : s.end] for s in employee_no.find(text)] == ["1001", "1002", "1003"]
+
+
+def test_dotted_phone_but_not_an_ip_address_or_a_decimal() -> None:
+    text = "Call 077.123.4567 from 192.168.100.200, total 12345.6789."
+    assert [text[s.start : s.end] for s in phone.find(text)] == ["077.123.4567"]
+
+
+def test_a_single_digit_group_after_a_country_code_is_part_of_the_number() -> None:
+    text = "Call +94 11 2 345 678 or +94 77 123 4567 5 times"
+    assert [text[s.start : s.end] for s in phone.find(text)] == [
+        "+94 11 2 345 678",
+        "+94 77 123 4567",
+    ]
+
+
+def test_hex_codes_are_not_ids_but_dotted_digit_groups_of_12_digits_are() -> None:
+    assert id_code.find("error 0x80070005 and 0XDEADBEEF12345") == []
+    text = "NPWP 12.345.678.9.012.345 and build 10.0.19045.3693 on 192.168.100.200"
+    assert [text[s.start : s.end] for s in id_code.find(text)] == ["12.345.678.9.012.345"]

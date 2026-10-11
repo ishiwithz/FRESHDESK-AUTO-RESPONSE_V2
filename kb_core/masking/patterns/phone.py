@@ -1,10 +1,15 @@
 """Phone numbers in any format, with or without a country code.
 
-A number is digit groups joined by a space or a hyphen; after the first, a group is two or more
-digits or a bracketed number such as "(0)". It starts with "+" (needs 8 digits: "+94 77 123 4567"),
-with the trunk "0" (needs 9: "077-123 4567"), or is a plain digit group followed by space-joined
-groups (needs 9: "94 77 123 4567"). A date, or a date and time, is not a phone number. A bare
-run of digits without "+" or "0" is left to the 8-digit catch-all.
+A number is digit groups joined by a space, a hyphen or a dot. It starts with:
+* "+" (needs 8 digits): later groups may be single digits ("+94 11 2 345 678"), but a trailing
+  single digit is left out ("+94 77 123 4567 5 times");
+* the trunk "0" (needs 9): "077-123 4567", "077.123.4567";
+* a plain digit group followed by space- or dot-joined groups of 2+ digits (needs 9):
+  "94 77 123 4567", "555.123.4567".
+
+A dotted number is not an IP address, and unless it starts with "+" or "0" it needs three groups or
+more, so "12345.6789", "2.3.1" and "192.168.100.200" stay text. A date, or a date and time, is not
+a phone number. A bare run of digits without "+" or "0" is left to the 8-digit catch-all.
 """
 
 import re
@@ -16,25 +21,36 @@ KIND: Kind = "PHONE"
 LAYER = 2
 VERIFIED = False
 
+_SEP = r"(?:[ .-]|(?<=\)))"
 _PHONE = re.compile(
-    r"""
+    rf"""
     (?<![\w+])(?<!\d[.-])                        # not inside a token, a version or a date
-    (?!\d{1,2}-\d{1,2}-\d{4}(?!\d))              # not a day-month-year date
+    (?!\d{{1,2}}[-.]\d{{1,2}}[-.]\d{{4}}(?!\d))  # not a day-month-year date
     (?:
-        \(?(?:\+\d+|0\d+)\)?                     # +94, (+63), 077, (011)
-        (?:(?:[ -]|(?<=\)))(?:\(\d+\)|\d{2,}))*  # more groups: " 77", "-123", " (0)"
-      | \d+(?:[ ]\d{2,})+                        # 94 77 123 4567
+        \(?\+\d+\)?(?:{_SEP}(?:\(\d+\)|\d{{2,}}|\d(?=[ .-]\d)))*   # +94 77 123 4567
+      | \(?0\d+\)?(?:{_SEP}(?:\(\d+\)|\d{{2,}}))*                  # 077-123 4567, (011) 234 5678
+      | \d+(?:[ .]\d{{2,}})+                                       # 94 77 123 4567
     )
     (?!\d|:\d)                                   # a time such as 14:30 is not part of the number
     """,
     re.VERBOSE,
 )
+_IP_ADDRESS = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}")
+
+
+def _is_phone(candidate: str) -> bool:
+    if sum(c.isdecimal() for c in candidate) < (8 if "+" in candidate else 9):
+        return False
+    if "." not in candidate:
+        return True
+    groups = len(re.findall(r"\d+", candidate))
+    plain = candidate.lstrip("(")[0] not in "+0"
+    return (groups >= 3 or not plain) and not _IP_ADDRESS.fullmatch(candidate)
 
 
 def find(text: str) -> list[Span]:
-    spans = []
-    for m in _PHONE.finditer(normalise(text)):
-        digits = sum(c.isdecimal() for c in m.group())
-        if digits >= (8 if "+" in m.group() else 9):
-            spans.append(Span(m.start(), m.end(), KIND, LAYER))
-    return spans
+    return [
+        Span(m.start(), m.end(), KIND, LAYER)
+        for m in _PHONE.finditer(normalise(text))
+        if _is_phone(m.group())
+    ]

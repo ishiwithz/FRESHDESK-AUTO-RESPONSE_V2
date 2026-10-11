@@ -1,8 +1,10 @@
 """Employee numbers: 3 to 10 digits right after an employee label (owner, 2026-10-11).
 
 Labels: Emp, Emp., Emp No, Employee, Employee No/Number(s)/ID, EPF, EPF No, Staff No/ID. After the
-label may come spaces, ":", "#", "=", "-", "is" or Markdown bold "**". A range (`N to M`, `N - M`,
-`N-M`) masks both numbers. Only the digits are masked; the label stays readable.
+label may come spaces, ":", "#", "=", "-", "is" or Markdown bold "**". Several numbers may follow,
+joined by ",", "and", "&", "/", "to" or "-" (`1001, 1002 and 1003`, `204500 to 204560`,
+`12345/12346`): every number in the chain is masked. Only the digits are masked; the label stays
+readable.
 """
 
 import re
@@ -23,18 +25,17 @@ _LABEL = r"""
 """
 _AFTER_LABEL = r"(?:\s|[:#=-]|\*\*|\bis\b){0,12}"
 _NUMBER = r"\d{3,10}(?!\d)"
-_RANGE_TO = r"(?:[ ]+to[ ]+|[ ]*-[ ]*)"  # "N to M", "N - M", "N-M"
-_EMPLOYEE_NO = re.compile(
-    rf"{_LABEL}{_AFTER_LABEL}(?P<first>{_NUMBER})(?:{_RANGE_TO}(?P<second>{_NUMBER}))?",
-    re.IGNORECASE | re.VERBOSE,
+_JOIN = r"(?:[ ]*[,&/-][ ]*(?:and[ ]+)?|[ ]+(?:and|to)[ ]+)"  # "," "&" "/" "-" ", and" "and" "to"
+_CHAIN = re.compile(
+    rf"{_LABEL}{_AFTER_LABEL}(?P<numbers>{_NUMBER}(?:{_JOIN}{_NUMBER})*)", re.I | re.X
 )
+_DIGITS = re.compile(r"\d+")
 
 
 def find(text: str) -> list[Span]:
-    spans = []
-    for m in _EMPLOYEE_NO.finditer(normalise(text)):
-        for group in ("first", "second"):
-            start, end = m.span(group)
-            if start >= 0:
-                spans.append(Span(start, end, KIND, LAYER))
-    return spans
+    norm = normalise(text)
+    return [
+        Span(number.start(), number.end(), KIND, LAYER)
+        for chain in _CHAIN.finditer(norm)
+        for number in _DIGITS.finditer(norm, *chain.span("numbers"))
+    ]
