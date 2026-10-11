@@ -15,6 +15,7 @@ from guide_ingestor.pdf_parse import PyMuPdf4LlmParser
 from guide_ingestor.present import format_results
 from guide_ingestor.scan import (
     GuidesFolderMissingError,
+    MassRemovalError,
     ScanSummary,
     require_guides_dir,
     run_scan,
@@ -33,10 +34,12 @@ log = logging.getLogger(__name__)
 MISFIRE_GRACE_SECONDS = 3600  # a scan missed by up to an hour (host asleep, restart) still runs
 
 
-def _scan_now(settings: Settings) -> ScanSummary:
+def _scan_now(settings: Settings, *, allow_removals: bool = False) -> ScanSummary:
+    """One scan on its own autocommit connection (decision 23). The scheduled job never allows
+    mass removals (decision 60)."""
     ai = get_ai_client(settings)
     with closing(connect(settings.database_url, autocommit=True)) as conn:
-        return run_scan(conn, settings, ai, PyMuPdf4LlmParser())
+        return run_scan(conn, settings, ai, PyMuPdf4LlmParser(), allow_removals=allow_removals)
 
 
 def scheduled_scan(settings: Settings) -> None:
@@ -76,7 +79,13 @@ def serve() -> None:
 
 
 @app.command()
-def scan() -> None:
+def scan(
+    allow_removals: bool = typer.Option(
+        False,
+        "--allow-removals",
+        help="Inactivate removed guides even when more than half of the active guides are gone.",
+    ),
+) -> None:
     """Scan the guides folder now."""
     s = get_settings()
     configure_logging(s.log_level)
@@ -86,8 +95,8 @@ def scan() -> None:
         typer.echo(str(exc), err=True)
         raise typer.Exit(2) from None
     try:
-        summary = _scan_now(s)
-    except DuplicateGuideError as exc:
+        summary = _scan_now(s, allow_removals=allow_removals)
+    except (DuplicateGuideError, MassRemovalError) as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from None
     typer.echo(

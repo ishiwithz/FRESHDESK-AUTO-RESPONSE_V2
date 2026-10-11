@@ -4,7 +4,9 @@ Scans never overlap: each holds a session advisory lock (`SCAN_LOCK_KEY`) for it
 second scan waits. Each file is read once; a guide is unchanged when its SHA-256 and its chunks'
 embedding model match the active version, and then it is neither parsed nor sent to the AI. One
 guide failing is recorded with a short reason and the scan goes on (decision 47); a guide whose
-file is gone becomes inactive (`file_removed`), never deleted (rule 6).
+file is gone becomes inactive (`file_removed`), never deleted (rule 6). A scan that would
+inactivate more than half of the active guides refuses to run unless removals are allowed
+(decision 60).
 """
 
 import hashlib
@@ -49,13 +51,26 @@ _STATS = (
     "no_contents_start",
 )
 _REASON_CHARS = 200
-# Errors whose message is written for people and holds no guide text; any other error is
-# reported by its type only (a database error can quote the row it refused).
-_READABLE_ERRORS = (PdfParseError, AIError, GuideBuildError, DuplicateGuideError, OSError)
 
 
 class GuidesFolderMissingError(FileNotFoundError):
     """GUIDES_DIR does not exist (or is not a folder)."""
+
+
+class MassRemovalError(RuntimeError):
+    """The scan would inactivate more than half of the active guides (decision 60)."""
+
+
+# Errors whose message is written for people and holds no guide text; any other error is
+# reported by its type only (a database error can quote the row it refused).
+_READABLE_ERRORS = (
+    PdfParseError,
+    AIError,
+    GuideBuildError,
+    DuplicateGuideError,
+    MassRemovalError,
+    OSError,
+)
 
 
 @dataclass
@@ -73,18 +88,26 @@ def require_guides_dir(path: Path) -> None:
         raise GuidesFolderMissingError(f"Guides folder not found: {path}")
 
 
-def run_scan(conn: Conn, settings: Settings, ai: AIClient, parser: PdfParser) -> ScanSummary:
+def run_scan(
+    conn: Conn,
+    settings: Settings,
+    ai: AIClient,
+    parser: PdfParser,
+    *,
+    allow_removals: bool = False,
+) -> ScanSummary:
     """One scan under the scan lock, recorded in `ingestion_runs` and `ingestion_items`.
 
     The run is `succeeded` when every file was handled (failed guides are counted in its stats);
     it is `failed`, and the error is raised, when the scan itself stops (no guides folder,
-    duplicate file names, a database error).
+    duplicate file names, more than half of the active guides gone without `allow_removals`, a
+    database error).
     """
     with _scan_lock(conn):
         run_id = start_run(conn, "guide", "scan")
         counts: Counter[str] = Counter()
         try:
-            _scan(conn, run_id, settings, ai, parser, counts)
+            _scan(conn, run_id, settings, ai, parser, counts, allow_removals=allow_removals)
         except Exception as exc:
             if not conn.broken:
                 finish_run(conn, run_id, "failed", _stats(counts), _reason(exc))
@@ -111,10 +134,14 @@ def _scan(
     ai: AIClient,
     parser: PdfParser,
     counts: Counter[str],
+    *,
+    allow_removals: bool,
 ) -> None:
     require_guides_dir(settings.guides_dir)
     pattern = re.compile(settings.guide_file_pattern)
     guides, unmatched = discover_guides(settings.guides_dir, pattern)
+    if not allow_removals:
+        _refuse_mass_removal(conn, guides, settings.guides_dir)
     _upsert_modules(conn, guides)
     for path in unmatched:
         name = path.relative_to(settings.guides_dir).as_posix()
@@ -124,6 +151,19 @@ def _scan(
     for source_id in sorted(active_source_ids(conn, "guide") - {g.source_id for g in guides}):
         if inactivate(conn, "guide", source_id, "file_removed"):
             _record(conn, run_id, source_id, "inactivated", counts)
+
+
+def _refuse_mass_removal(conn: Conn, guides: Sequence[GuideFile], guides_dir: Path) -> None:
+    """Raise before anything is written when more than half of the active guides would become
+    `file_removed`, an empty folder included (a second checkout, a wrong GUIDES_DIR)."""
+    active = active_source_ids(conn, "guide")
+    removed = active - {guide.source_id for guide in guides}
+    if len(removed) * 2 > len(active):
+        raise MassRemovalError(
+            f"refusing to inactivate {len(removed)} of {len(active)} active guides as removed "
+            "files (more than half): check GUIDES_DIR or run `scan --allow-removals` "
+            f"({guides_dir})"
+        )
 
 
 def _upsert_modules(conn: Conn, guides: Sequence[GuideFile]) -> None:

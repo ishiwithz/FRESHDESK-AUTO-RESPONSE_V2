@@ -15,6 +15,7 @@ from guide_ingestor.naming import DuplicateGuideError
 from guide_ingestor.scan import (
     SCAN_LOCK_KEY,
     GuidesFolderMissingError,
+    MassRemovalError,
     ScanSummary,
     run_scan,
 )
@@ -109,9 +110,13 @@ def settings(tmp_path: Path) -> Settings:
 
 
 def _scan(
-    conn: Conn, settings: Settings, ai: FakeAI | None = None, parser: FakeParser | None = None
+    conn: Conn,
+    settings: Settings,
+    ai: FakeAI | None = None,
+    parser: FakeParser | None = None,
+    **options: Any,
 ) -> ScanSummary:
-    return run_scan(conn, settings, ai or FakeAI(), parser or FakeParser())
+    return run_scan(conn, settings, ai or FakeAI(), parser or FakeParser(), **options)
 
 
 def _counts(summary: ScanSummary) -> tuple[int, int, int, int, int]:
@@ -325,6 +330,58 @@ def test_duplicate_file_names_fail_the_run_and_inactivate_nothing(
     assert run["error"].startswith("DuplicateGuideError: two guides share the file name")
     assert [d["status"] for d in _documents(kb, ABS)] == ["active"]
     assert [d["status"] for d in _documents(kb, PAY)] == ["active"]
+
+
+def _active(conn: Conn) -> set[str]:
+    rows = conn.execute(
+        "SELECT source_id FROM kb_documents WHERE source_type = 'guide' AND status = 'active'"
+    ).fetchall()
+    return {r["source_id"] for r in rows}
+
+
+def _empty_the_folder(settings: Settings) -> None:
+    for pdf in settings.guides_dir.rglob("*.pdf"):
+        pdf.unlink()
+
+
+def test_an_empty_guides_folder_inactivates_nothing(kb: Conn, settings: Settings) -> None:
+    _scan(kb, settings)
+    _empty_the_folder(settings)
+    write_guide(settings.guides_dir / "Loan" / "HBS-HRM-LNM-UGD.pdf", standard_body("loan"))
+    ai, parser = FakeAI(), FakeParser()
+
+    with pytest.raises(MassRemovalError, match="refusing to inactivate 2 of 2 active guides"):
+        _scan(kb, settings, ai, parser)
+
+    run = kb.execute("SELECT * FROM ingestion_runs ORDER BY id DESC LIMIT 1").fetchone()
+    assert run is not None
+    assert run["status"] == "failed"
+    assert run["error"].startswith("MassRemovalError: refusing to inactivate 2 of 2 active guides")
+    assert "--allow-removals" in run["error"]
+    assert _active(kb) == {ABS, PAY}  # nothing inactivated ...
+    assert parser.parsed == [] and ai.call_count == 0  # ... and nothing indexed
+    assert _items(kb, run["id"]) == {}
+
+
+def test_removing_half_of_the_guides_is_allowed(kb: Conn, settings: Settings) -> None:
+    _scan(kb, settings)
+    (settings.guides_dir / "Payroll" / PAY).unlink()
+
+    summary = _scan(kb, settings)
+
+    assert _counts(summary) == (0, 1, 1, 0, 0)  # 1 of 2 is not more than half
+    assert _active(kb) == {ABS}
+
+
+def test_allow_removals_lets_the_scan_inactivate_every_guide(kb: Conn, settings: Settings) -> None:
+    _scan(kb, settings)
+    _empty_the_folder(settings)
+
+    summary = _scan(kb, settings, allow_removals=True)
+
+    assert _counts(summary) == (0, 0, 2, 0, 0)
+    assert _active(kb) == set()
+    assert [d["status_reason"] for d in _documents(kb, ABS)] == ["file_removed"]
 
 
 def test_missing_guides_folder_fails_the_run(kb: Conn, settings: Settings) -> None:

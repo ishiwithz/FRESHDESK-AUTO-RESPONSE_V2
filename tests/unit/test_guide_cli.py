@@ -13,7 +13,7 @@ from typer.testing import CliRunner
 
 import guide_ingestor.cli as cli
 from guide_ingestor.naming import DuplicateGuideError
-from guide_ingestor.scan import ScanSummary
+from guide_ingestor.scan import MassRemovalError, ScanSummary
 from kb_core.config import Settings
 from kb_core.masking import MaskingUnavailableError
 from kb_core.search import SearchResult
@@ -111,15 +111,8 @@ def test_scan_prints_the_summary(
     conn = Mock()
     connections = Connections(conn)
     monkeypatch.setattr(cli, "connect", connections)
-    calls: list[tuple[Any, ...]] = []
-
-    def fake_scan(*args: Any) -> ScanSummary:
-        calls.append(args)
-        return ScanSummary(
-            indexed=3, unchanged=40, inactivated=1, skipped=2, failed=failed, run_id=7
-        )
-
-    monkeypatch.setattr(cli, "run_scan", fake_scan)
+    scans = Scans(failed=failed)
+    monkeypatch.setattr(cli, "run_scan", scans)
 
     result = runner.invoke(cli.app, ["scan"])
 
@@ -128,24 +121,74 @@ def test_scan_prints_the_summary(
         result.stdout
         == f"indexed=3 unchanged=40 inactivated=1 skipped=2 failed={failed} run_id=7\n"
     )
-    [(used_conn, used_settings, ai, _parser)] = calls
+    [((used_conn, used_settings, ai, _parser), options)] = scans.calls
     assert used_conn is conn and used_settings is wired and isinstance(ai, FakeAI)
+    assert options == {"allow_removals": False}
     assert connections.calls == [("postgresql://unused", True)]
     conn.close.assert_called_once_with()
 
 
-def test_scan_reports_duplicate_guides(wired: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+class Scans:
+    """`run_scan` for the CLI: records the arguments of each call, returns a summary or raises."""
+
+    def __init__(self, failed: int = 0, error: Exception | None = None) -> None:
+        self.failed = failed
+        self.error = error
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def __call__(self, *args: Any, **kwargs: Any) -> ScanSummary:
+        self.calls.append((args, kwargs))
+        if self.error is not None:
+            raise self.error
+        return ScanSummary(
+            indexed=3, unchanged=40, inactivated=1, skipped=2, failed=self.failed, run_id=7
+        )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        DuplicateGuideError("two guides share the file name 'X.pdf': A/X.pdf and B/X.pdf"),
+        MassRemovalError("refusing to inactivate 50 of 50 active guides as removed files"),
+    ],
+)
+def test_scan_reports_a_refused_scan(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
     monkeypatch.setattr(cli, "connect", Connections(Mock()))
-
-    def duplicate(*args: Any) -> ScanSummary:
-        raise DuplicateGuideError("two guides share the file name 'X.pdf': A/X.pdf and B/X.pdf")
-
-    monkeypatch.setattr(cli, "run_scan", duplicate)
+    monkeypatch.setattr(cli, "run_scan", Scans(error=error))
 
     result = runner.invoke(cli.app, ["scan"])
 
     assert result.exit_code == 1
-    assert "two guides share the file name 'X.pdf'" in result.stderr
+    assert result.stderr == f"{error}\n"
+    assert result.stdout == ""
+
+
+def test_scan_allow_removals_is_passed_on(wired: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "connect", Connections(Mock()))
+    scans = Scans()
+    monkeypatch.setattr(cli, "run_scan", scans)
+
+    result = runner.invoke(cli.app, ["scan", "--allow-removals"])
+
+    assert result.exit_code == 0, result.output
+    [(_, options)] = scans.calls
+    assert options["allow_removals"] is True
+
+
+def test_the_scheduled_scan_never_allows_removals(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "connect", Connections(Mock()))
+    scans = Scans()
+    monkeypatch.setattr(cli, "run_scan", scans)
+    [job] = cli.build_scheduler(wired).get_jobs()
+
+    job.func(*job.args, **job.kwargs)
+
+    [(_, options)] = scans.calls
+    assert options == {"allow_removals": False}
 
 
 def test_serve_verifies_models_before_scheduling_and_does_not_connect(
