@@ -746,3 +746,35 @@ def test_a_landline_is_found_when_glued_to_other_numbers_by_punctuation(text: st
     found = [s for module in ALL_MODULES for s in module.find(text)]
     digits = [i for i in range(start, start + len(LANDLINE)) if text[i].isdigit()]
     assert all(any(s.start <= i < s.end for s in found) for i in digits), text
+
+
+# A day or month that starts with 0 after a hyphen ("2026-10-06") then a phone (task 4 re-review 3)
+DATED_PHONES = [
+    ("2026-10-06 077-123 4567", "077-123 4567"),
+    ("2026-10-06 077-1234567", "077-1234567"),
+    ("2026-10-06 011-234 5678", "011-234 5678"),
+    ("4521-05 077-123 4567", "077-123 4567"),
+    ("4521-05 077-1234567", "077-1234567"),
+    ("Ref 12-06 077.123.4567", "077.123.4567"),
+    ("v2.0.1-07 077-123 4567", "077-123 4567"),
+    ("10-06 077-1234567", "077-1234567"),
+    ("2026-10-06 09 30 077-123 4567", "077-123 4567"),
+    ("1990-05-06 077-1234567", "077-1234567"),
+    ("2026-10-06 077 123 4567", "077 123 4567"),
+]
+
+
+@pytest.mark.parametrize(("text", "number"), DATED_PHONES)
+def test_a_phone_after_a_zero_led_day_or_month_is_found_whole(text: str, number: str) -> None:
+    start = text.index(number)
+    spans = phone.find(text)
+    digits = [i for i in range(start, start + len(number)) if text[i].isdigit()]
+    assert all(any(s.start <= i < s.end for s in spans) for i in digits), (text, spans)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Shift 2026-10-06 0800 1700", "2026-10-06 09 30 15 00", "10-06 0930 1500"],
+)
+def test_a_roster_line_after_a_date_is_not_a_phone(text: str) -> None:
+    assert phone.find(text) == []

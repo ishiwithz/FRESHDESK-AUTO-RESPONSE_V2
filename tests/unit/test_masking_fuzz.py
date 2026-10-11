@@ -61,6 +61,9 @@ PLANTED: list[tuple[str, list[str]]] = [
     ("123456789V", ["123456789V"]),
     ("Hi-Kamal Fernando", ["Kamal", "Fernando"]),
     ("Kamal Fernando-HR", ["Kamal", "Fernando"]),
+    ("2026-10-06 077-123 4567", ["123 4567"]),
+    ("Ref 2219-05 077-1234567", ["1234567"]),
+    ("2026-10-06 09 30 077-123 4567", ["123 4567"]),
 ]
 
 FILLER = [
