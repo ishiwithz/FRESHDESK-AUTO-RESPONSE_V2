@@ -6,13 +6,16 @@ Two detectors feed this layer:
   straight after "Hi", "Hello", "Dear" or "Attn:", or on the line after a closing such as
   "Regards," or "Thanks,".
 
-Both only produce `Span`s. The text is never logged, and the model runs on this machine.
+Words that follow a greeting but are not people ("Team", "Sir", "All", ...) and "To whom it may
+concern" are never reported, whichever detector finds them. Both detectors only produce `Span`s.
+The text is never logged, and the model runs on this machine.
 """
 
 from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Iterable
 from functools import cache
 from typing import TYPE_CHECKING
 
@@ -25,6 +28,30 @@ if TYPE_CHECKING:
 KIND: Kind = "PERSON"
 LAYER = 4
 MIN_SCORE = 0.6
+
+# Common ways to address a group or a role; a span made only of these (and of the greeting word
+# itself: the model may tag "Dear Madam" whole) is not a person.
+_NOT_NAMES = frozenset(
+    {
+        "hi",
+        "hello",
+        "dear",
+        "attn",
+        "team",
+        "all",
+        "sir",
+        "madam",
+        "support",
+        "everyone",
+        "there",
+        "colleagues",
+        "hr",
+        "admin",
+        "customer",
+    }
+)
+_NOT_NAME_PHRASE = re.compile(r"(?<!\w)to\s+whom\s+it\s+may\s+concern(?!\w)", re.IGNORECASE)
+_WORDS = re.compile(r"[^\W\d_]+")
 
 _MODEL = "en_core_web_lg"
 _LANGUAGE = "en"
@@ -69,20 +96,37 @@ def analyzer() -> AnalyzerEngine:
     return AnalyzerEngine(registry=registry, nlp_engine=nlp_engine, supported_languages=[_LANGUAGE])
 
 
+def _without_non_names(text: str, spans: Iterable[Span]) -> list[Span]:
+    """Drop spans made only of "Team", "Sir", "All" ... or lying inside "To whom it may concern"."""
+    phrases = [m.span() for m in _NOT_NAME_PHRASE.finditer(text)]
+    kept = []
+    for span in spans:
+        words = _WORDS.findall(text[span.start : span.end].casefold())
+        if words and all(word in _NOT_NAMES for word in words):
+            continue
+        if any(start <= span.start and span.end <= stop for start, stop in phrases):
+            continue
+        kept.append(span)
+    return kept
+
+
 def salutations(text: str) -> list[Span]:
     """Names after a greeting or a closing; needs no model."""
-    return [
-        Span(m.start("name"), m.end("name"), KIND, LAYER)
-        for rule in (_GREETING, _CLOSING)
-        for m in rule.finditer(text)
-    ]
+    return _without_non_names(
+        text,
+        (
+            Span(m.start("name"), m.end("name"), KIND, LAYER)
+            for rule in (_GREETING, _CLOSING)
+            for m in rule.finditer(text)
+        ),
+    )
 
 
 def _model_names(text: str) -> list[Span]:
     results = analyzer().analyze(
         text=text, language=_LANGUAGE, entities=["PERSON"], score_threshold=MIN_SCORE
     )
-    return [Span(r.start, r.end, KIND, LAYER) for r in results]
+    return _without_non_names(text, (Span(r.start, r.end, KIND, LAYER) for r in results))
 
 
 def find(text: str) -> list[Span]:

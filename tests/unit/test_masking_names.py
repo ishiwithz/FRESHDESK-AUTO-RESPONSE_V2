@@ -148,6 +148,96 @@ def test_salutation_spans_are_person_spans_of_layer_four() -> None:
     assert names.salutations("Hi Kasun,") == [Span(3, 8, "PERSON", 4)]
 
 
+# words that follow a greeting or a closing but are not people
+
+NOT_PEOPLE = [
+    "Dear Team,",
+    "Hi All,",
+    "Hi ALL,",
+    "Dear Sir/Madam,",
+    "Dear Sir or Madam,",
+    "Dear Sir,",
+    "Dear Madam,",
+    "Hello Support Team,",
+    "Hi there,",
+    "Hi There,",
+    "Hello Everyone,",
+    "Hi Colleagues,",
+    "Dear Customer,",
+    "Dear HR,",
+    "Attn: Admin\nPlease check the report",
+    "Thanks,\nHR Team",
+    "Regards,\nSupport",
+    "Best regards,\nAdmin Team",
+    "To Whom It May Concern,\nI cannot apply leave.",
+    "Dear to whom it may concern,\nI cannot apply leave.",
+]
+
+
+@pytest.mark.parametrize("text", NOT_PEOPLE)
+def test_the_rule_ignores_words_that_are_not_names(text: str) -> None:
+    assert rule(text) == []
+
+
+@pytest.mark.parametrize("text", NOT_PEOPLE)
+def test_names_find_ignores_words_that_are_not_names(text: str) -> None:
+    assert names.find(text) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Hi Kasun,", "Kasun"),
+        ("Dear Dilani Fernando,", "Dilani Fernando"),
+        ("Thanks,\nRuwan", "Ruwan"),
+        ("Hi Allan,", "Allan"),
+        ("Dear Teresa Silva,", "Teresa Silva"),
+        ("Hi May,", "May"),
+    ],
+)
+def test_real_names_next_to_the_ignored_words_are_still_names(text: str, name: str) -> None:
+    assert [text[s.start : s.end] for s in names.salutations(text)] == [name]
+    assert any(text[s.start : s.end] == name for s in names.find(text))
+
+
+def test_a_stop_word_inside_a_longer_text_does_not_hide_the_names_around_it() -> None:
+    text = "Hi Team,\nKasun Perera cannot apply leave.\nThanks,\nRuwan"
+    found_text = [text[s.start : s.end] for s in names.find(text)]
+    assert "Ruwan" in found_text
+    assert not any("Team" in t for t in found_text)
+
+
+def model_says(monkeypatch: pytest.MonkeyPatch, *ranges: tuple[int, int]) -> None:
+    """Make the model report these (start, end) ranges as PERSON, whatever the text."""
+
+    class Hit:
+        def __init__(self, start: int, end: int) -> None:
+            self.start, self.end = start, end
+
+    class FakeAnalyzer:
+        def analyze(self, **_: object) -> list[Hit]:
+            return [Hit(*r) for r in ranges]
+
+    monkeypatch.setattr(names, "analyzer", lambda: FakeAnalyzer())
+
+
+def test_a_model_span_of_only_stop_words_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
+    model_says(monkeypatch, (0, 9), (11, 17))  # "Sir/Madam" and "Nimala"
+    assert names.find("Sir/Madam, Nimala wrote") == [Span(11, 17, "PERSON", 4)]
+
+
+def test_a_model_span_inside_to_whom_it_may_concern_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    model_says(monkeypatch, (3, 22), (24, 30))  # "Whom It May Concern" and "Nimala"
+    assert names.find("To Whom It May Concern, Nimala wrote") == [Span(24, 30, "PERSON", 4)]
+
+
+def test_a_model_span_with_a_real_name_is_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    model_says(monkeypatch, (12, 24))  # "Kasun Perera"
+    assert names.find("Hi All, and Kasun Perera") == [Span(12, 24, "PERSON", 4)]
+
+
 # the analyzer
 
 
