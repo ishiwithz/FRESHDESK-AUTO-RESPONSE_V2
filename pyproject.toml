@@ -15,7 +15,8 @@ dependencies = [
     "tenacity>=8.2",
     "openai>=1.40",
     "tiktoken>=0.7",
-    "pymupdf4llm>=0.0.17",
+    "pymupdf==1.28.2",  # imported directly; the parser patches private hooks (decision 50)
+    "pymupdf4llm==1.28.2",
     "presidio-analyzer>=2.2",
     "spacy>=3.8,<3.9",
     "en-core-web-lg @ https://github.com/explosion/spacy-models/releases/download/en_core_web_lg-3.8.0/en_core_web_lg-3.8.0-py3-none-any.whl",
