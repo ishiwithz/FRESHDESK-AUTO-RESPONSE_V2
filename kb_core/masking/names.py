@@ -3,8 +3,8 @@
 Two detectors feed this layer:
 * Presidio with the spaCy `en_core_web_lg` model finds names in running text;
 * a salutation rule finds the names a language model often misses: one to three capitalised words
-  straight after "Hi", "Hello", "Dear" or "Attn:", or on the line after a closing such as
-  "Regards," or "Thanks,".
+  straight after "Hi", "Hello", "Dear", "Thanks", "Thank you" or "Attn:", or on the line after a
+  closing such as "Regards," or "Thanks,".
 
 Words that follow a greeting but are not people ("Team", "Sir", "All", ...) and "To whom it may
 concern" are never reported, whichever detector finds them. Both detectors only produce `Span`s.
@@ -48,6 +48,11 @@ _NOT_NAMES = frozenset(
         "hr",
         "admin",
         "customer",
+        "again",  # "Thanks Again", "Thank You Very Much", "Thanks And Regards"
+        "very",
+        "much",
+        "and",
+        "regards",
     }
 )
 _NOT_NAME_PHRASE = re.compile(r"(?<!\w)to\s+whom\s+it\s+may\s+concern(?!\w)", re.IGNORECASE)
@@ -65,7 +70,8 @@ _BLANKS = r"[ \t\u00a0]"
 _NAME = rf"{_WORD}(?:{_BLANKS}+{_WORD}){{0,2}}"
 
 _GREETING = re.compile(
-    rf"(?<!\w)(?:(?i:hi|hello|dear){_BLANKS}+|(?i:attn):{_BLANKS}*)(?P<name>{_NAME})"
+    rf"(?<!\w)(?:(?i:hi|hello|dear|thanks|thank{_BLANKS}+you){_BLANKS}+|(?i:attn):{_BLANKS}*)"
+    rf"(?P<name>{_NAME})"
 )
 _CLOSING = re.compile(
     rf"^{_BLANKS}*(?i:best{_BLANKS}+regards|regards|thank{_BLANKS}+you|thanks)"

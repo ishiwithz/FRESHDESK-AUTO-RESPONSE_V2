@@ -5,14 +5,18 @@ are masked wherever they appear: exact, case-insensitive, whole words, any white
 value, curly and straight apostrophes alike. Exceptions that keep everyday words readable:
 * a person's single-word value is matched as written, plus its capitalised and upper-case spelling
   ("May" masks "May" and "MAY", not "may");
+* each word of a person's multi-word value (3 letters or more, not a title or a particle such as
+  "Dr", "bin" or "dela") is known on its own, by the same rule, because tickets say "Thanks
+  Nimal" far more often than "Thanks Nimal Perera";
 * a company is also known without its legal suffix ("Acme Lanka (Pvt) Ltd" is also "Acme Lanka"),
   when what is left is two words or six letters.
 A phone number is also found by its digits, however the text writes it (see `_digit_spans`). The
-allow-list never applies to this layer. It only produces `Span`s; the values are not kept, cached
-or logged.
+allow-list is not applied here (the masker skips a one-word person or company it covers). This
+module only produces `Span`s; the values are not kept, cached or logged.
 """
 
 import re
+import string
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -29,6 +33,16 @@ _MIN_ALIAS_LETTERS = 6  # a company's short name needs two words or this many le
 _LEGAL_SUFFIX = re.compile(
     r"[\s,]+(?:\(?(?:pvt|private)\.?\)?[\s,]*)?(?:ltd|limited|plc|inc)\.?$", re.IGNORECASE
 )
+
+_MIN_NAME_PART_LETTERS = 3  # a shorter word of a name ("Ng", "Mr") would match too much
+# Titles and particles are part of a name but are also everyday words or tokens ("bin", "van").
+_NOT_NAME_PARTS = frozenset(
+    {
+        "mr", "mrs", "ms", "miss", "dr", "prof", "sir", "madam", "rev", "eng",
+        "bin", "binti", "bint", "ibn", "abu", "van", "von", "der", "den", "del",
+        "dela", "della", "dos", "das", "the", "and",
+    }
+)  # fmt: skip
 
 _DIGITS = re.compile(r"[0-9]+")
 _JOIN = re.compile(r"[ .()-]{1,3}")  # what may sit between two digit groups of one number
@@ -71,6 +85,19 @@ def _is_single_word_person(value: str, kind: Kind) -> bool:
     return kind == "PERSON" and len(value.split()) == 1
 
 
+def _name_parts(person: str) -> list[str]:
+    """The words of a multi-word person that can stand for the person on their own."""
+    words = [word.strip(string.punctuation) for word in person.split()]
+    if len(words) < 2:
+        return []
+    return [
+        word
+        for word in words
+        if sum(c.isalpha() for c in word) >= _MIN_NAME_PART_LETTERS
+        and word.casefold() not in _NOT_NAME_PARTS
+    ]
+
+
 def _pattern_for(value: str, kind: Kind) -> str:
     before, after = _edges(value, kind)
     if _is_single_word_person(value, kind):
@@ -88,6 +115,8 @@ def _text_spans(text: str, values: Iterable[str], kind: Kind) -> list[Span]:
     tidy = [v for v in tidy if len(v) >= _MIN_LENGTH]
     if kind == "COMPANY":
         tidy += [alias for v in tidy if (alias := _without_legal_suffix(v))]
+    if kind == "PERSON":
+        tidy += [part for v in tidy for part in _name_parts(v)]
     unique = {v if _is_single_word_person(v, kind) else v.casefold(): v for v in tidy}
     haystack = " ".join(flat.split()).casefold()
     # Trying only the values the text holds keeps a company with hundreds of contacts fast.

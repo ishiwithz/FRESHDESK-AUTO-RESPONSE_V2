@@ -208,9 +208,72 @@ def test_find_leaks_respects_the_allow_list_for_patterns(masker: PiiMasker) -> N
 
 
 def test_leak_repr_hides_the_value() -> None:
-    leak = Leak("PERSON", "Nimal Perera")
+    leak = Leak("PERSON", "Nimal Perera", 1)
     assert repr(leak) == "Leak(kind='PERSON')" and "Nimal" not in str(leak)
-    assert leak.value == "Nimal Perera" and leak == Leak("PERSON", "Nimal Perera")
+    assert leak.value == "Nimal Perera" and leak.layer == 1
+    assert leak == Leak("PERSON", "Nimal Perera", 1)
+
+
+def _layers(leaks: list[Leak]) -> set[tuple[str, int]]:
+    return {(leak.kind, leak.layer) for leak in leaks}
+
+
+def test_a_leak_names_the_layer_that_detected_it() -> None:
+    masker = PiiMasker(Allowlist.from_terms([]), {42: (re.compile(r"\d{4}-HQ"),)})
+    s = masker.session(KnownValues(people=("Nimal Perera",)), company_id=42)
+    s.mask("Nimal Perera, a@b.com, badge 0042-HQ, ref 12345678901")
+    leaks = s.find_leaks("Nimal Perera, a@b.com, 0042-HQ, ref 12345678901")
+    assert _layers(leaks) == {("PERSON", 1), ("EMAIL", 2), ("EMPLOYEE_ID", 3), ("NUMBER", 5)}
+
+
+def test_a_presidio_only_original_repeated_in_the_output_reports_layer_four(
+    masker: PiiMasker,
+) -> None:
+    s = masker.session()
+    text = "I spoke to Anura Dissanayake and Lakmini Herath yesterday about the cut-off."
+    assert "Anura" not in s.mask(text).text
+    leaks = s.find_leaks("Please ask Anura Dissanayake to confirm.")
+    assert _layers(leaks) == {("PERSON", 4)}
+
+
+def test_a_value_masked_by_a_stronger_layer_reports_that_layer(masker: PiiMasker) -> None:
+    s = masker.session(KnownValues(people=("Anura Dissanayake",)))
+    s.mask("Anura Dissanayake spoke to Lakmini Herath. Hi Lakmini, thanks")
+    leaks = s.find_leaks("Anura Dissanayake, Lakmini and a@b.com")
+    assert _layers(leaks) == {("PERSON", 1), ("PERSON", 4), ("EMAIL", 2)}
+
+
+def test_find_leaks_reports_the_strongest_layer_when_a_value_is_found_two_ways(
+    masker: PiiMasker,
+) -> None:
+    s = masker.session(KnownValues(people=("Nimal Perera",)))
+    s.mask("Hi Nimal, Nimal Perera wrote")  # "Nimal" by the salutation rule, then by layer 1
+    assert _layers(s.find_leaks("Nimal Perera")) == {("PERSON", 1)}
+    assert _layers(s.find_leaks("Nimal")) == {("PERSON", 1)}
+
+
+def test_each_word_of_a_known_person_shares_the_placeholder_of_the_whole_name() -> None:
+    masker = PiiMasker(Allowlist.from_terms([]))
+    s = masker.session(KnownValues(people=("Nimal Perera",)))
+    out = s.mask("Nimal Perera wrote. Thanks Nimal, ask Perera").text
+    assert out == "<PERSON_1> wrote. Thanks <PERSON_1>, ask <PERSON_1>"
+    assert s.unmask(out) == "Nimal Perera wrote. Thanks Nimal Perera, ask Nimal Perera"
+
+
+def test_a_word_of_a_known_person_on_the_allow_list_is_skipped_inside_the_term() -> None:
+    masker = PiiMasker(Allowlist.from_terms(["Grace Period"]))
+    s = masker.session(KnownValues(people=("Grace Perera",)))
+    assert s.mask("Hi Grace, the Grace Period is over, said Grace Perera").text == (
+        "Hi <PERSON_1>, the Grace Period is over, said <PERSON_1>"
+    )
+
+
+def test_a_word_of_a_known_person_does_not_tear_up_an_email_address() -> None:
+    masker = PiiMasker(Allowlist.from_terms([]))
+    s = masker.session(KnownValues(people=("nimal perera",)))
+    assert s.mask("write to nimal.perera@gmail.com or Nimal").text == (
+        "write to <EMAIL_1> or <PERSON_1>"
+    )
 
 
 def test_session_has_no_value_in_its_repr(masker: PiiMasker) -> None:
@@ -253,3 +316,19 @@ def test_get_masker_fails_closed_when_the_patterns_file_is_missing(tmp_path: Pat
 def test_get_masker_without_a_patterns_file_masks_without_client_patterns() -> None:
     masker = get_masker(settings=_settings())
     assert masker.session(company_id=42).mask("badge 0042-HQ").text == "badge 0042-HQ"
+
+
+def test_a_word_of_a_known_name_takes_the_whole_names_placeholder_in_any_order() -> None:
+    masker = PiiMasker(Allowlist.from_terms([]))
+    s = masker.session(KnownValues(people=("Nimal Perera", "Anura Dissanayake")))
+    out = s.mask("Hi Nimal, ask Anura. Nimal Perera wrote").text
+    assert out == "Hi <PERSON_1>, ask <PERSON_2>. <PERSON_1> wrote"
+    assert dict(s.mapping) == {"<PERSON_1>": "Nimal Perera", "<PERSON_2>": "Anura Dissanayake"}
+
+
+def test_a_word_two_known_names_share_keeps_its_own_placeholder() -> None:
+    masker = PiiMasker(Allowlist.from_terms([]))
+    s = masker.session(KnownValues(people=("Nimal Perera", "Nimal Silva")))
+    out = s.mask("Hi Nimal, Nimal Silva wrote").text
+    assert out == "Hi <PERSON_1>, <PERSON_2> wrote"
+    assert s.mapping["<PERSON_1>"] == "Nimal"  # never guessed to be the wrong Nimal

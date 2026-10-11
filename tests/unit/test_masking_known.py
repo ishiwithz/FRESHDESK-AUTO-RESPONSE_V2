@@ -50,11 +50,18 @@ def test_nothing_known_finds_nothing() -> None:
 
 
 @pytest.mark.parametrize(
-    "text",
-    ["Nimala Perera", "xNimal Perera", "Nimal Pererasinghe", "Nimal-Perera", "Nimal Perera-Silva"],
+    ("text", "masked"),
+    [
+        ("Nimala Perera", ["Perera"]),
+        ("xNimal Perera", ["Perera"]),
+        ("Nimal Pererasinghe", ["Nimal"]),
+        ("Nimal-Perera", []),
+        ("Nimal Perera-Silva", ["Nimal"]),
+    ],
 )
-def test_names_are_word_bounded(text: str) -> None:
-    assert known.find(text, KnownValues(people=("Nimal Perera",))) == []
+def test_names_are_word_bounded(text: str, masked: list[str]) -> None:
+    # The whole name is never found inside longer words; only its own words, as whole words.
+    assert [t for _, t in covered(text, KnownValues(people=("Nimal Perera",)))] == masked
 
 
 @pytest.mark.parametrize(
@@ -229,7 +236,10 @@ def test_a_short_one_word_name_is_not_used_without_its_suffix(company: str) -> N
 
 def test_only_a_company_loses_its_suffix() -> None:
     kv = KnownValues(people=("Nimal Perera Ltd",))
-    assert known.find("Nimal Perera wrote", kv) == []
+    assert known.find("Nimal Perera wrote", kv) == [
+        Span(0, 5, "PERSON", 1),
+        Span(6, 12, "PERSON", 1),
+    ]
 
 
 def test_a_name_with_the_suffix_in_the_middle_is_left_alone() -> None:
@@ -359,3 +369,61 @@ def test_a_longer_run_ending_in_the_same_nine_digits_is_covered_whole() -> None:
 
 def test_an_empty_text_finds_nothing() -> None:
     assert known.find("", KnownValues(people=("Nimal",), phones=("0771234567",))) == []
+
+
+# the words of a multi-word person are known too
+
+
+def test_each_word_of_a_known_person_is_masked_on_its_own() -> None:
+    kv = KnownValues(people=("Nimal Perera",))
+    text = "Hi Nimal, ask Perera. NIMAL PERERA wrote; nimal and perera did not."
+    assert [t for _, t in covered(text, kv)] == ["Nimal", "Perera", "NIMAL PERERA"]
+
+
+def test_the_whole_name_is_still_one_span() -> None:
+    kv = KnownValues(people=("Nimal Perera",))
+    assert known.find("Nimal Perera", kv) == [Span(0, 12, "PERSON", 1)]
+    assert known.find("nimal perera", kv) == [Span(0, 12, "PERSON", 1)]
+
+
+def test_a_name_stored_in_lower_case_is_found_capitalised_or_in_capitals() -> None:
+    kv = KnownValues(people=("nimal perera",))
+    assert [t for _, t in covered("Nimal, PERERA and perera", kv)] == ["Nimal", "PERERA", "perera"]
+
+
+def test_words_of_fewer_than_three_letters_are_not_masked_on_their_own() -> None:
+    kv = KnownValues(people=("Ng Lee Wong", "Mr Kasun"))
+    assert [t for _, t in covered("Ng, Lee, Wong, Mr and Kasun", kv)] == ["Lee", "Wong", "Kasun"]
+
+
+def test_name_particles_and_titles_are_not_masked_on_their_own() -> None:
+    kv = KnownValues(people=("Ahmad bin Hassan", "Rico Dela Cruz", "Dr. Nimal van Perera"))
+    text = "bin Dela van Dr Ahmad Hassan Rico Cruz Nimal Perera"
+    assert [t for _, t in covered(text, kv)] == [
+        "Ahmad",
+        "Hassan",
+        "Rico",
+        "Cruz",
+        "Nimal",
+        "Perera",
+    ]
+
+
+def test_punctuation_around_a_word_of_the_name_is_ignored() -> None:
+    kv = KnownValues(people=("Perera, Nimal", "D'Silva Anne-Marie"))
+    assert [t for _, t in covered("Perera Nimal, D'Silva and Anne-Marie", kv)] == [
+        "Perera",
+        "Nimal",
+        "D'Silva",
+        "Anne-Marie",
+    ]
+
+
+def test_a_word_of_the_name_inside_a_longer_hyphenated_name_is_left_alone() -> None:
+    kv = KnownValues(people=("Nimal Perera",))
+    assert covered("Perera-Silva", kv) == []
+
+
+def test_words_of_a_company_are_not_known_on_their_own() -> None:
+    kv = KnownValues(companies=("Lakeview Apparel Pvt Ltd",))
+    assert [t for _, t in covered("Lakeview and Apparel", kv)] == []

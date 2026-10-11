@@ -27,21 +27,12 @@ def _raw(ticket: dict[str, Any]) -> str:
     return " ".join(ticket["parts"])
 
 
-# Planted values the masker misses today, by ticket: a lone first name, written after "Thanks" or
-# "Thank you" in running text, that neither the salutation rule nor Presidio picks up. The values
-# stay planted. The test below fails when a value is masked after all, so remove its entry then.
-KNOWN_MISSES = {
-    "T01-leave-balance": {"Sanduni"},
-    "T10-greetings-without-names": {"Ishara"},
-}
-
-
 @pytest.mark.parametrize("ticket", TICKETS, ids=IDS)
 def test_synthetic_leak_corpus(masker: PiiMasker, ticket: dict[str, Any]) -> None:
     s = masker.session(KnownValues(**ticket["known"]))
     out = " ".join(s.mask(part).text for part in ticket["parts"])
-    survivors = {v for v in ticket["planted"] if v.casefold() in out.casefold()}
-    assert survivors == KNOWN_MISSES.get(ticket["id"], set()), (ticket["id"], "planted values")
+    for v in ticket["planted"]:
+        assert v.casefold() not in out.casefold(), (ticket["id"], "planted value survived")
     for v in ticket["keep"]:
         assert v in out, (ticket["id"], "allow-listed term was masked")
     assert not re.search(r"\d{8,}", out)
