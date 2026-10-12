@@ -91,15 +91,14 @@ def test_one_cell_per_line_with_the_name_column_first() -> None:
 
 
 def test_space_aligned_columns_and_an_unlabelled_number_column() -> None:
+    # a ticket number under its own header says nothing about a person (final re-review NB-3)
     assert cells(SPACES) == [
         ("EMPLOYEE_ID", "1045"),
         ("PERSON", "Pradeep Kumara"),
         ("AMOUNT", "85,000.00"),
-        ("NUMBER", "77881"),
         ("EMPLOYEE_ID", "1046"),
         ("PERSON", "Sachini Perera"),
         ("AMOUNT", "92500"),
-        ("NUMBER", "77882"),
     ]
 
 
@@ -112,7 +111,6 @@ def test_space_aligned_columns_and_an_unlabelled_number_column() -> None:
         ("Gross Pay", "125000", "AMOUNT"),
         ("Arrears", "1,250", "AMOUNT"),
         ("Remarks", "1,250.50", "AMOUNT"),
-        ("Ref", "4567", "NUMBER"),
         ("Date of Birth", "12/05/1990", "DOB"),
         ("Mobile", "077 123 4567", "PHONE"),
     ],
@@ -146,6 +144,84 @@ def test_product_tables_keep_their_cells(text: str) -> None:
 )
 def test_prose_is_not_a_table(text: str) -> None:
     assert cells(text) == []
+
+
+# product tables keep their meaning (final re-review NB-3): leave balances, hours, codes,
+# versions, times, a "Name" column of places and leave types
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Leave Type\tEntitled\tTaken\tBalance\nAnnual\t14.0\t3.5\t10.5\nCasual\t7.00\t2.00\t5.00",
+         ["14.0", "3.5", "10.5", "7.00", "2.00", "5.00"]),
+        ("Leave Type\tDays\tBalance Days\nAnnual\t14.5\t10.5\nMedical\t21.0\t21.0",
+         ["14.5", "10.5", "21.0"]),
+        ("| Leave Type | Entitlement | Utilised | Balance |\n|---|---|---|---|\n"
+         "| Annual | 14.00 | 4.50 | 9.50 |", ["14.00", "4.50", "9.50"]),
+        ("Date\tOT Hours\n2026-10-01\t12.50\n2026-10-02\t3.75", ["12.50", "3.75"]),
+        ("Employee\tTotal Hours\nKasun Perera\t160.5", ["160.5"]),
+        ("Name\tCode\nHead Office\tHO01\nColombo Branch\tCB02\nAnnual Leave\tAL",
+         ["Head Office", "Colombo Branch", "Annual Leave"]),
+        ("Name\tDays\nAnnual Leave\t14\nCasual Leave\t7\nMedical Leave\t21",
+         ["Annual Leave", "Casual Leave", "Medical Leave"]),
+        ("Code\tMessage\n500\tInternal Server Error\n404\tPage Not Found\n401\tUnauthorized",
+         ["500", "404", "401"]),
+        ("Module\tVersion\tBuild\nLeave\t10.2.15.3\t2026\nPayroll\t4.12.100\t1987",
+         ["10.2.15.3", "4.12.100", "1987"]),
+        ("2026-10-06\t10:15\tERROR\t500\tLeaveService timeout after 3000 ms", ["500"]),
+        ("Shift Name\tStart\tEnd\nDay Shift\t0800\t1700\nNight Shift\t2000\t0500",
+         ["0800", "1700", "2000", "0500"]),
+        ("Item\tQty\tUnit Price\nLaptop\t120\t250000", ["120"]),
+        ("Year\tLeave\n2025\t14\n2026\t21", ["2025", "2026"]),
+        ("Server\tIP\nApp\t192.168.100.200\nDB\t10.0.0.15", ["192.168.100.200", "10.0.0.15"]),
+        ("Steps\nPayroll\nEmployee\nSalary Details\nBasic Salary\n2026\nClick Edit\nSave",
+         ["Salary Details", "Basic Salary", "2026", "Click Edit", "Save"]),
+    ],
+)  # fmt: skip
+def test_product_values_in_a_table_stay(text: str, kept: list[str]) -> None:
+    found = [value for _, value in cells(text)]
+    assert [k for k in kept if any(k in value for value in found)] == []
+
+
+def test_a_balance_header_with_a_pay_word_still_holds_amounts() -> None:
+    assert cells("Name\tLoan Balance\nKasun Perera\t125,000") == [
+        ("PERSON", "Kasun Perera"),
+        ("AMOUNT", "125,000"),
+    ]
+
+
+def test_a_person_header_still_types_names_that_look_like_words() -> None:
+    assert cells("Employee Name\tDays\nMark Bautista\t14") == [("PERSON", "Mark Bautista")]
+
+
+@pytest.mark.parametrize("header", ["ID", "No", "No.", "#", "Code"])
+def test_a_bare_id_column_next_to_a_name_column_holds_employee_numbers(header: str) -> None:
+    text = f"{header}\tName\tBasic\n1045\tKasun Perera\t85000\n1046\tNimal Silva\t92500"
+    found = cells(text)
+    assert ("EMPLOYEE_ID", "1045") in found and ("EMPLOYEE_ID", "1046") in found
+    stacked = f"{header}\nName\nBasic\n1045\nKasun Perera\n85000"
+    assert ("EMPLOYEE_ID", "1045") in cells(stacked)
+
+
+def test_a_headerless_table_masks_its_longer_numbers_not_three_digit_codes() -> None:
+    text = "1045\tPradeep Kumarasiri\t85000\n1046\tNadeesha Liyanage\t72000\n500\tFailed\t404"
+    assert [v for k, v in cells(text) if k != "PERSON"] == ["1045", "85000", "1046", "72000"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Employee Name\tKasun Wickramage\nBasic Salary\t85,000",
+        "Employee Name\tKasun Wickramage\nEmp No\t1045\nBasic Salary\t85,000\n",
+    ],
+)
+def test_two_columns_of_labels_and_values_are_read_row_by_row(text: str) -> None:
+    found = cells(text)
+    assert ("PERSON", "Kasun Wickramage") in found and ("AMOUNT", "85,000") in found
+    assert not any(value in ("Basic Salary", "Emp No") for _, value in found)
+    if "1045" in text:
+        assert ("EMPLOYEE_ID", "1045") in found
 
 
 def test_a_header_that_names_no_person_masks_no_words() -> None:

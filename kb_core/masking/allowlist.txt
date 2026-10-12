@@ -37,6 +37,8 @@ Geofence
 Geofencing
 Rostering
 Clawback
+Utilised
+Utilized
 #
 # Regional statutory schemes and holidays the guides may not name (final review M2).
 PhilHealth

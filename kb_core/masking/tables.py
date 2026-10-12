@@ -9,23 +9,36 @@ Payroll tickets paste rows from Excel and HR systems. Four layouts are read:
   the header block ends and the values begin is chosen so that the labelled columns hold the
   right sort of value (a number under "Emp No", a name under "Name").
 
-The first row of a delimited block is its header when none of its cells holds a number. A cell is
-masked by its column header:
+The first row of a delimited block is its header when none of its cells holds a number. A block of
+two columns whose first cells are labels ("Employee Name | Kasun ...", "Basic Salary | 85,000") is
+read row by row instead, each value under its own label. A cell is masked by its column header
+(final re-review NB-3 keeps the product values of a table readable):
 * a number with 3 digits or more (currency marks allowed) is EMPLOYEE_ID under an employee label
-  (Emp No, Employee ID/Code, Staff No, EPF No, Service No), DOB under a birth label, PHONE under a
-  phone label, AMOUNT under a pay word or when it is grouped or has decimals, and NUMBER otherwise,
-  except a year alone or a number under a count header (Days, Hours, Qty, ...);
+  (Emp No, Employee ID/Code, Staff No, EPF No, Service No, or a bare "ID", "No", "#" or "Code"
+  next to a column that names a person), DOB under a birth label and PHONE under a phone label; a
+  year alone is never masked;
+* under a count, leave or balance header (Days, Hours, Qty, Leave, Balance, OT, ...) a number stays
+  (a leave balance, OT hours), unless the header also has a pay word ("Loan Balance", "OT Amount");
+* under a pay word it is AMOUNT, and a grouped amount with exactly two decimals ("85,000.00") is
+  AMOUNT under any header;
+* under any other header (Code, Version, IP, Start, Ticket, ...) it stays: error codes, versions,
+  addresses and shift times are product text. With no header row at all, a grouped number is
+  AMOUNT and a number of 4 digits or more is NUMBER; a 3-digit code stays;
 * under an employee label, a one-token code with 3 digits or more ("E-1048") is EMPLOYEE_ID;
 * one to four capitalised or ALL-CAPS words (an initial, a title or a particle such as "bin" or
   "dela" may come with them) under a header that names a person (Name, Employee Name, Full Name,
   Employee, Staff, Requester, Manager, ...) are a PERSON, at layer 4, so the allow-list rules for
-  names apply. "Shift Name", "File Name" and the like name no person.
-Dates, times and percentages are not numbers here, and the headers stay as they are. This module
-only produces `Span`s; nothing is logged.
+  names apply. "Shift Name", "File Name" and the like name no person. Under a bare "Name" header a
+  place, unit or leave type ("Head Office", "Colombo Branch", "Annual Leave") is no person, and a
+  cell that is itself a label ("Basic Salary") is never a name.
+A one-cell-per-line block is a table only when its values fit the typed columns, so a menu path
+("Employee", "Salary Details", "Basic Salary", "2026") is not one. Dates, times and percentages are
+not numbers here, and the headers stay as they are. This module only produces `Span`s; nothing is
+logged.
 """
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from kb_core.masking.engine import Kind, Span
 from kb_core.masking.patterns._text import normalise
@@ -60,8 +73,30 @@ _PHONE_LABEL = re.compile(
     r"\b(?:tel|telephone|phone|mobile|mob|cell|whatsapp|contact[ ]?(?:no|number))\b", re.I
 )
 _COUNT_LABEL = re.compile(
-    r"\b(?:days?|hours?|hrs?|minutes?|mins?|count|qty|quantity|years?|months?|weeks?)\b", re.I
+    r"\b(?:days?|hours?|hrs?|minutes?|mins?|count|qty|quantity|years?|months?|weeks?|leaves?"
+    r"|balances?|ot)\b",
+    re.I,
 )
+# A pay word that makes a count or balance header hold money ("Loan Balance", "OT Amount"); not
+# "OT", "Overtime" or "Total", which also head hours and days.
+_STRONG_PAY_LABEL = re.compile(
+    r"\b(?:salar(?:y|ies)|basic|allowances?|net|gross|bonus(?:es)?|pay|paid|payments?|wages?"
+    r"|amounts?|increments?|arrears|deductions?|loans?|advances?|reimbursements?|claims?"
+    r"|incentives?|commissions?|gratuity|contributions?|earnings?|tax|apit|paye|ctc|lkr|bdt|bnd"
+    r"|php|idr|mvr|usd|rs|tk)\b",
+    re.IGNORECASE,
+)
+_BARE_NAME = re.compile(r"^names?$", re.IGNORECASE)
+# "ID", "No", "#", "Code": next to a column that names a person, an employee number column
+_BARE_ID = re.compile(r"^(?:id|no\.?|#|number|code|ref)$", re.IGNORECASE)
+# Words of a place, a unit or a product thing: under a bare "Name" header such a cell is no person.
+_THING_WORDS = frozenset(
+    {"office", "branch", "leave", "leaves", "shift", "department", "dept", "division", "unit",
+     "section", "team", "group", "grade", "category", "type", "code", "report", "module", "screen",
+     "holiday", "allowance", "deduction", "salary", "payroll", "company", "project", "site",
+     "location", "region", "zone", "centre", "center", "plant", "factory", "store", "warehouse",
+     "head", "main", "city", "road", "street", "bank", "account", "policy", "scheme", "plan"}
+)  # fmt: skip
 _PERSON_LABEL = re.compile(
     r"^(?:(?:employee|emp|staff|full|first|last|given|family|middle|preferred|display|person"
     r"|requester|approver|supervisor|manager|contact)[ ._-]*)?(?:names?|surname)$"
@@ -76,7 +111,13 @@ _NUMERIC = re.compile(
 )
 _DATE = re.compile(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}")
 _YEAR = re.compile(r"(?:19|20)\d{2}")
-_GROUPED_OR_DECIMAL = re.compile(r"\d[,.]\d")
+_GROUPED = re.compile(r"\d,\d{2,3}(?!\d)")
+# a grouped number with exactly two decimals: money under any header ("85,000.00", "1.234.567,89")
+_TWO_DECIMALS = re.compile(
+    r"(?<![\d.,])(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})\.\d{2}(?![\d.,])"
+    r"|(?<![\d.,])\d{1,3}(?:\.\d{3})+,\d{2}(?![\d.,])"
+)
+_MIN_HEADERLESS_DIGITS = 4
 _CODE = re.compile(r"[\w/-]*\d[\w/-]*")
 _DIGIT = re.compile(r"\d")
 _LETTERS = re.compile(r"[^\W\d_]")
@@ -110,10 +151,13 @@ class _Column:
 
     employee: bool = False
     pay: bool = False
+    strong_pay: bool = False
     birth: bool = False
     phone: bool = False
     count: bool = False
     person: bool = False
+    bare_name: bool = False
+    bare_id: bool = False
 
     @property
     def typed(self) -> bool:
@@ -128,11 +172,23 @@ def _column(header: str) -> _Column:
     return _Column(
         employee=bool(_EMPLOYEE_LABEL.search(label)),
         pay=bool(_PAY_LABEL.search(label)),
+        strong_pay=bool(_STRONG_PAY_LABEL.search(label)),
         birth=bool(_BIRTH_LABEL.search(label)),
         phone=bool(_PHONE_LABEL.search(label)),
         count=bool(_COUNT_LABEL.search(label)),
         person=bool(_PERSON_LABEL.match(label)),
+        bare_name=bool(_BARE_NAME.match(label)),
+        bare_id=bool(_BARE_ID.match(header.strip(" :*_`"))),
     )
+
+
+def _columns(headers: list[str]) -> list[_Column]:
+    """The columns of a header row; with a column that names a person, a bare "ID", "No", "#" or
+    "Code" column holds employee numbers."""
+    columns = [_column(header) for header in headers]
+    if any(column.person for column in columns):
+        columns = [replace(c, employee=True) if c.bare_id else c for c in columns]
+    return columns
 
 
 def _cell(text: str, start: int, end: int) -> _Cell:
@@ -173,29 +229,48 @@ def _is_name(value: str) -> bool:
     return 1 <= proper <= _MAX_HEADER_WORDS
 
 
-def _kind(value: str, column: _Column) -> Kind | None:
-    """The kind of a cell's value under this column, or None if it is not masked."""
-    if column.person and _is_name(value):
+def _is_label(value: str) -> bool:
+    """A cell that is itself a typed header ("Basic Salary", "Emp No"), never a value."""
+    return _column(value).typed
+
+
+def _is_person(value: str, column: _Column) -> bool:
+    if not _is_name(value) or _is_label(value):
+        return False
+    words = {word.casefold().strip(".,") for word in value.split()}
+    return not (column.bare_name and words & _THING_WORDS)
+
+
+def _kind(value: str, column: _Column, *, headed: bool = True) -> Kind | None:
+    """The kind of a cell's value under this column, or None if it is not masked.
+
+    `headed` is False for the cells of a block with no header row.
+    """
+    if column.person and _is_person(value, column):
         return "PERSON"
     if column.employee and " " not in value and _CODE.fullmatch(value) and _digits(value) >= 3:
         return "EMPLOYEE_ID"
     if column.birth and _DATE.fullmatch(value):
         return "DOB"
-    if not _is_number(value):
+    if not _is_number(value) or _YEAR.fullmatch(value):
         return None
     if column.employee:
         return "EMPLOYEE_ID"
     if column.phone and _digits(value) >= _MIN_PHONE_DIGITS:
         return "PHONE"
-    if column.pay or _GROUPED_OR_DECIMAL.search(value):
-        return "AMOUNT"
-    if column.count or _YEAR.fullmatch(value):
+    if column.count and not column.strong_pay:
         return None
-    return "NUMBER"
+    if column.pay or _TWO_DECIMALS.search(value):
+        return "AMOUNT"
+    if headed:
+        return None
+    if _GROUPED.search(value):
+        return "AMOUNT"
+    return "NUMBER" if _digits(value) >= _MIN_HEADERLESS_DIGITS else None
 
 
-def _span(cell: _Cell, column: _Column) -> Span | None:
-    kind = _kind(cell.text, column)
+def _span(cell: _Cell, column: _Column, *, headed: bool = True) -> Span | None:
+    kind = _kind(cell.text, column, headed=headed)
     if kind is None:
         return None
     return Span(cell.start, cell.end, kind, NAME_LAYER if kind == "PERSON" else LAYER)
@@ -250,7 +325,9 @@ def _is_separator(cells: list[_Cell]) -> bool:
 
 def _is_header(cells: list[_Cell]) -> bool:
     texts = [c.text for c in cells if c.text]
-    return bool(texts) and all(_LETTERS.search(t) and not _is_number(t) for t in texts)
+    return bool(texts) and all(
+        (_LETTERS.search(t) or t == "#") and not _is_number(t) for t in texts
+    )
 
 
 def _delimited_blocks(text: str, lines: list[tuple[int, int]]) -> list[list[list[_Cell]]]:
@@ -275,17 +352,45 @@ def _delimited_blocks(text: str, lines: list[tuple[int, int]]) -> list[list[list
     return blocks
 
 
+def _is_label_cell(text: str) -> bool:
+    words = text.split()
+    return 0 < len(words) <= _MAX_HEADER_WORDS and not _DIGIT.search(text)
+
+
+def _key_value_columns(rows: list[list[_Cell]]) -> list[_Column] | None:
+    """The label of each row, when a block of two columns holds labels and their values.
+
+    Every first cell is a label, the first row's is typed ("Employee Name"), and a later row has
+    a typed label over a number ("Basic Salary | 85,000"): the first row is then no header.
+    """
+    if any(len(row) != 2 or not _is_label_cell(row[0].text) for row in rows):
+        return None
+    labels = [_column(row[0].text) for row in rows]
+    if not labels[0].typed:
+        return None
+    later = zip(labels[1:], rows[1:], strict=True)
+    if not any(label.typed and _is_number(row[1].text) for label, row in later):
+        return None
+    return labels
+
+
 def _delimited(text: str, lines: list[tuple[int, int]]) -> list[Span]:
     spans = []
     for rows in _delimited_blocks(text, lines):
+        labels = _key_value_columns(rows)
+        if labels is not None:
+            for label, row in zip(labels, rows, strict=True):
+                if (span := _span(row[1], label)) is not None:
+                    spans.append(span)
+            continue
         columns: list[_Column] = []
         if _is_header(rows[0]):
-            columns = [_column(c.text) for c in rows[0]]
+            columns = _columns([c.text for c in rows[0]])
             rows = rows[1:]
         for row in rows:
             for index, cell in enumerate(row):
                 column = columns[index] if index < len(columns) else _NO_COLUMN
-                if cell.text and (span := _span(cell, column)) is not None:
+                if cell.text and (span := _span(cell, column, headed=bool(columns))) is not None:
                     spans.append(span)
     return spans
 
@@ -311,7 +416,7 @@ def _is_cell_line(text: str) -> bool:
 def _fits(value: str, column: _Column) -> bool:
     """Whether a value has the sort its typed column expects."""
     if column.person:
-        return _is_name(value) or (column.employee and _kind(value, column) is not None)
+        return _is_person(value, column) or (column.employee and _kind(value, column) is not None)
     if column.employee or column.pay or column.phone:
         return _kind(value, column) is not None
     if column.birth:
@@ -370,7 +475,7 @@ def _best_layout(
             stop += 1
         values = cells[end:stop]
         for start in range(top, end - 1):
-            columns = [_column(c.text) for c in cells[start:end]]
+            columns = _columns([c.text for c in cells[start:end]])
             typed = sum(c.typed for c in columns)
             if typed < 2 or len(values) < len(columns):
                 continue
