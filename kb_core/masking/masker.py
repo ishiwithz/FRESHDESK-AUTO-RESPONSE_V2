@@ -24,7 +24,6 @@ that detection is masked whole.
 
 import logging
 import re
-import string
 import threading
 from bisect import bisect_left, bisect_right
 from collections import Counter
@@ -39,9 +38,10 @@ from kb_core.masking.allowlist import Allowlist, file_terms, guide_terms
 from kb_core.masking.client_patterns import find as find_client_patterns
 from kb_core.masking.client_patterns import load as load_client_patterns
 from kb_core.masking.engine import PLACEHOLDER_RE, Kind, Numbering, Span
-from kb_core.masking.known import KnownValues
+from kb_core.masking.known import KnownValues, WordRules, names_of, person_names
 from kb_core.masking.known import find as find_known
 from kb_core.masking.names import find as find_names
+from kb_core.masking.names import is_english_word, is_unknown_word, not_name_words
 from kb_core.masking.patterns import CATCH_ALL, COMMON
 from kb_core.masking.patterns._text import normalise
 from kb_core.masking.tables import find as find_table_cells
@@ -57,14 +57,11 @@ _NAME_LAYER = 4
 # ("My" in "My Leave Balance").
 _FUNCTION_WORDS = frozenset({"my", "the", "a", "an", "our", "your", "his", "her", "their"})
 _WORD_TOKEN = re.compile(r"\w+")
+_NAME_WORD = re.compile(r"[^\W\d_]{2,}")
 
 
 def _key(value: str) -> str:
     return " ".join(value.split()).casefold()
-
-
-def _bare(word: str) -> str:
-    return word.strip(string.punctuation).casefold()
 
 
 def _literal(value: str) -> re.Pattern[str]:
@@ -264,16 +261,27 @@ def _replace(text: str, spans: Sequence[Span], placeholders: Sequence[str]) -> s
     return "".join(parts)
 
 
-def _name_owners(known: KnownValues | None) -> dict[str, tuple[str, ...]]:
-    """Word -> the known multi-word people that have it (each person once, however spelled)."""
-    owners: dict[str, dict[str, str]] = {}
-    for person in known.people if known else ():
-        words = normalise(person).split()
-        if len(words) > 1:
-            full = " ".join(words)
-            for word in words:
-                owners.setdefault(_bare(word), {}).setdefault(full.casefold(), full)
-    return {word: tuple(people.values()) for word, people in owners.items()}
+def _name_words(value: str) -> frozenset[str]:
+    """The words of a name, casefolded, two letters or more ("A. Perera" is {"perera"})."""
+    return frozenset(w.casefold() for w in _NAME_WORD.findall(normalise(value)))
+
+
+def _owner_index(values: Iterable[str]) -> list[tuple[frozenset[str], str]]:
+    """(words, stored name) per known person, once per person however it is spelled."""
+    owners: dict[frozenset[str], str] = {}
+    for name in person_names(values):
+        words = _name_words(name)
+        if words and (words not in owners or " " not in owners[words]):
+            owners[words] = name  # "kasun perera" rather than "kasun.perera"
+    return list(owners.items())
+
+
+def _lower_too(word: str) -> bool:
+    """A name word is matched in lower case too when the model has no vector for it."""
+    return is_unknown_word(word.lower())
+
+
+_WORD_RULES = WordRules(lower_too=_lower_too, everyday=is_english_word)
 
 
 @dataclass(frozen=True)
@@ -302,11 +310,14 @@ class MaskSession:
         self._allowlist = allowlist
         self._client_patterns = tuple(client_patterns)
         self._known = known
-        self._owners = _name_owners(known)
+        # The requester and the agents own any part of their name; contacts only two words or more.
+        self._people = _owner_index(known.people if known else ())
+        self._contacts = _owner_index(known.contacts if known else ())
         self._numbering = Numbering()
         # every written form we replaced: (kind, key) -> (form as written, strongest layer)
         self._masked_forms: dict[tuple[Kind, str], tuple[str, int]] = {}
         self._literals: dict[str, re.Pattern[str]] = {}
+        self._learned: list[str] = []  # multi-word names layer 4 found in this session
 
     @property
     def mapping(self) -> Mapping[str, str]:
@@ -314,11 +325,19 @@ class MaskSession:
         return self._numbering.mapping
 
     def mask(self, text: str) -> MaskedText:
-        """The text with every personal value replaced; numbering carries over between calls."""
+        """The text with every personal value replaced; numbering carries over between calls.
+
+        A multi-word name found by layer 4 is remembered for the session: its words are then
+        masked on their own too ("Pradeep" after "Pradeep Kumara"), in later texts and, through a
+        second pass, earlier in the same text.
+        """
         if not text.strip():
             return issue_masked_text(text)
         self._numbering.reserve(text)  # a "<PERSON_1>" already in the text keeps its meaning
-        spans = self._spans(text, full=True)
+        patterns = self._pattern_spans(text, full=True)
+        spans = self._settled(text, patterns)
+        if self._learn(text, spans):
+            spans = self._settled(text, patterns)
         placeholders = []
         for span in spans:  # in text order, so the numbers follow the text
             form = text[span.start : span.end]
@@ -366,18 +385,48 @@ class MaskSession:
     def _number(self, span: Span, form: str) -> str:
         """The placeholder of a span.
 
-        A word of a known name takes the placeholder of the whole name if exactly one known
-        person has that word; if several do, it gets a placeholder of its own.
+        A person whose words all belong to exactly one known person takes the placeholder of
+        that person's stored name ("Mark Villanueva", "tissa" and "Tissa Karunaratne" are all
+        "TISSA KARUNARATNE"'s if that is the requester); if several known people have them, it
+        gets a placeholder of its own. A name's mapping value has no line break in it.
         """
         owners = self._owners_of(span, form)
         if len(owners) == 1:
-            return self._numbering.placeholder(span.kind, owners[0])
-        return self._numbering.placeholder(span.kind, form, exact=len(owners) > 1)
+            return self._numbering.placeholder(span.kind, owners[0], exact=True)
+        value = " ".join(form.split()) if span.kind in _NAME_KINDS else form
+        if not owners and span.kind == "PERSON":
+            # A word of a name learned in this session, even when it comes before the full name
+            # in the text ("Pradeep ... Pradeep Kumara"), is numbered as that name.
+            fuller = self._learned_owners(value)
+            if len(fuller) == 1:
+                return self._numbering.placeholder(span.kind, fuller[0])
+            if len(fuller) > 1:
+                return self._numbering.placeholder(span.kind, value, exact=True)
+        return self._numbering.placeholder(span.kind, value, exact=len(owners) > 1)
 
-    def _owners_of(self, span: Span, form: str) -> tuple[str, ...]:
-        if span.kind != "PERSON" or span.layer != 1 or len(form.split()) != 1:
-            return ()
-        return self._owners.get(_bare(normalise(form)), ())
+    def _learned_owners(self, value: str) -> list[str]:
+        words = _name_words(value)
+        if not words or value in self._learned:
+            return []
+        return [name for name in self._learned if words <= _name_words(name)]
+
+    def _owners_of(self, span: Span, form: str) -> list[str]:
+        words = _name_words(form) if span.kind == "PERSON" else frozenset()
+        if not words:
+            return []
+        candidates = self._people + (self._contacts if len(words) > 1 else [])
+        return list(dict.fromkeys(name for owner, name in candidates if words <= owner))
+
+    def _learn(self, text: str, spans: Iterable[Span]) -> bool:
+        """Remember the multi-word names of layer 4; True if there is a new one."""
+        new = False
+        for span in spans:
+            if span.kind == "PERSON" and span.layer == _NAME_LAYER:
+                name = " ".join(text[span.start : span.end].split())
+                if " " in name and name not in self._learned:
+                    self._learned.append(name)
+                    new = True
+        return new
 
     def _remember(self, kind: Kind, form: str, layer: int) -> None:
         key = (kind, _key(form))
@@ -396,7 +445,17 @@ class MaskSession:
     def _known_spans(self, text: str) -> list[Span]:
         if self._known is None:
             return []
-        return [s for s in find_known(text, self._known) if not self._is_product_word(text, s)]
+        found = find_known(text, self._known, _WORD_RULES)
+        return [s for s in found if not self._is_product_word(text, s)]
+
+    def _learned_spans(self, text: str) -> list[Span]:
+        """The names learned in this session, their words and runs of words, at layer 4."""
+        if not self._learned:
+            return []
+        found = names_of(
+            text, self._learned, layer=_NAME_LAYER, rules=_WORD_RULES, skip=not_name_words()
+        )
+        return [part for span in found for part in self._left_to_mask(text, span)]
 
     def _is_product_word(self, text: str, span: Span) -> bool:
         """A one-word known person or company that the allow-list covers (see module doc)."""
@@ -414,8 +473,13 @@ class MaskSession:
         return self._allowlist.covers(text, span)
 
     def _spans(self, text: str, *, full: bool) -> list[Span]:
-        """The spans to mask: layers 1 to 5 (`full`) or layers 1, 2 and 5 only (the leak check)."""
-        spans = self._known_spans(text) + self._pattern_spans(text, full=full)
+        """The spans to mask: layers 1 to 5 (`full`) or layers 1, 2 and 5 and the names learned
+        in this session (the leak check)."""
+        return self._settled(text, self._pattern_spans(text, full=full))
+
+    def _settled(self, text: str, patterns: list[Span]) -> list[Span]:
+        """Known values, learned names and the given pattern spans, overlaps resolved."""
+        spans = self._known_spans(text) + self._learned_spans(text) + patterns
         return _resolve(text, _merge_overlapping(_cut_back(text, spans)))
 
     def _pattern_spans(self, text: str, *, full: bool) -> list[Span]:
@@ -485,10 +549,8 @@ def _client_patterns_for(settings: Settings) -> dict[int, tuple[re.Pattern[str],
 
 def _build(conn: Conn | None, settings: Settings | None) -> PiiMasker:
     settings = settings or get_settings()
-    terms = file_terms()
-    if conn is not None:
-        terms += guide_terms(conn)
-    return PiiMasker(Allowlist.from_terms(terms), _client_patterns_for(settings))
+    guides = guide_terms(conn) if conn is not None else []
+    return PiiMasker(Allowlist.from_terms(file_terms(), guides), _client_patterns_for(settings))
 
 
 def get_masker(conn: Conn | None = None, *, settings: Settings | None = None) -> PiiMasker:

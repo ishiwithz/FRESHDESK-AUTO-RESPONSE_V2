@@ -12,7 +12,7 @@ import pytest
 
 from kb_core.config import Settings
 from kb_core.masking import Leak, MaskedText, Masker, MaskSession, PiiMasker, get_masker
-from kb_core.masking.allowlist import Allowlist
+from kb_core.masking.allowlist import Allowlist, file_terms
 from kb_core.masking.engine import Span
 from kb_core.masking.known import KnownValues
 from kb_core.masking.masker import clear_masker_cache
@@ -525,11 +525,12 @@ def test_a_known_company_next_to_an_amount_is_masked() -> None:
     assert "Zephyrix" not in out and "85,000" not in out
 
 
-def test_a_known_name_stays_masked_when_the_longer_detection_cannot_win() -> None:
-    # "Rs 85,000" touches a literal placeholder, so resolve would drop it; the name must stay.
-    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("Basic Perera",)))
-    out = s.mask("Basic <PERSON_1>Rs 85,000").text
-    assert "Basic" not in out
+def test_a_known_name_stays_masked_next_to_a_literal_placeholder_and_an_amount() -> None:
+    # A pay word is no longer part of an amount (final review I6), and "Basic" of a known
+    # "Basic Perera" is an everyday word (rulings R-a), so the name here is "Kasun Perera".
+    s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("Kasun Perera",)))
+    out = s.mask("Kasun <PERSON_1>Rs 85,000").text
+    assert "Kasun" not in out and "85,000" not in out
 
 
 @pytest.mark.parametrize(
@@ -642,3 +643,168 @@ def test_a_known_company_glued_by_a_hyphen_is_masked() -> None:
     )
     out = s.mask("Poya-Teaberry Holdings Pvt Ltd and Teaberry Holdings-Poya").text
     assert "Teaberry" not in out and "Holdings" not in out
+
+
+# a signature with a title line (final review I1, M5)
+
+
+def test_a_title_line_under_a_known_signature_stays_and_the_name_unmasks_whole(
+    masker: PiiMasker,
+) -> None:
+    s = masker.session(KnownValues(people=("Dilani Jayawardena", "Kavindu Ranasinghe")))
+    text = "Leave report is blank.\n\nRegards,\nDilani Jayawardena\nSenior HR Executive\nAcme"
+    out = s.mask(text).text
+    assert "Senior HR Executive" in out and "Dilani" not in out
+    assert all("\n" not in value for value in s.mapping.values())
+    assert s.unmask("Hi <PERSON_1>,") == "Hi Dilani Jayawardena,"
+
+
+@pytest.mark.parametrize(
+    ("stored", "text"),
+    [
+        ("Jhun Mark Villanueva", "Mark Villanueva wrote; Jhun Mark Villanueva agreed"),
+        ("Ma. Lourdes Santos", "Lourdes Santos wrote; Ma. Lourdes Santos agreed"),
+        (
+            "TISSA KARUNARATNE",
+            "pls ask tissa. Thanks Tissa. Karunaratne approved; karunaratne too.",
+        ),
+    ],
+)
+def test_one_known_person_gets_one_placeholder_for_any_part_of_the_name(
+    masker: PiiMasker, stored: str, text: str
+) -> None:
+    s = masker.session(KnownValues(people=(stored, "Kavindu Ranasinghe")))
+    out = s.mask(text).text
+    words = [w.strip(".").casefold() for w in stored.split() if len(w.strip(".")) > 2]
+    assert not any(w in out.casefold() for w in words), out
+    assert dict(s.mapping) == {"<PERSON_1>": stored}
+
+
+def test_a_known_one_word_name_keeps_its_own_placeholder_after_a_longer_name() -> None:
+    masker = PiiMasker(Allowlist.from_terms([]))
+    s = masker.session(KnownValues(people=("Nimal",)))
+    s.mask("Regards,\nNimal Perera")
+    assert s.mask("Hi Nimal").text == "Hi <PERSON_2>"
+    assert s.unmask("<PERSON_2>") == "Nimal"
+
+
+# names stick within a session (final review I3)
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        ["Leave of Pradeep Kumarasinghe is not approved. Pradeep - please confirm."],
+        ["Leave of Pradeep Kumarasinghe is not approved.", "Pradeep - please confirm."],
+        ["Leave of Pradeep Kumarasinghe is not approved.", "@Pradeep pls check"],
+        ["Leave of Pradeep Kumarasinghe is not approved.", "PRADEEP confirmed it"],
+        ["Pradeep - please confirm. Leave of Pradeep Kumarasinghe is not approved."],
+    ],
+)
+def test_a_first_name_alone_after_the_full_name_is_masked(
+    masker: PiiMasker, parts: list[str]
+) -> None:
+    s = masker.session()
+    out = " ".join(s.mask(part).text for part in parts)
+    assert "pradeep" not in out.casefold() and "kumarasinghe" not in out.casefold()
+    assert set(re.findall(r"<PERSON_\d+>", out)) == {"<PERSON_1>"}
+
+
+def test_a_learned_name_word_that_is_an_everyday_word_needs_a_greeting(
+    masker: PiiMasker,
+) -> None:
+    s = masker.session()
+    s.mask("Please ask Rhea May Ocampo to approve it.")
+    assert s.mask("The salary for May is wrong. Hi May,").text == (
+        "The salary for May is wrong. Hi <PERSON_1>,"
+    )
+
+
+# known values as Freshdesk stores them (final review I4, rulings R-a)
+
+
+def test_a_lower_case_name_with_no_vector_is_masked(masker: PiiMasker) -> None:
+    s = masker.session(KnownValues(people=("Nimesha", "Kavindu Ranasinghe")))
+    assert s.mask("nimesha asked about the roster").text == "<PERSON_1> asked about the roster"
+
+
+def test_an_everyday_word_of_a_known_name_stays_a_word(masker: PiiMasker) -> None:
+    s = masker.session(KnownValues(people=("Rhea May Ocampo", "Kavindu Ranasinghe")))
+    out = s.mask("Hi May, the salary for May is wrong. You may need to mark it.").text
+    assert out == "Hi <PERSON_1>, the salary for May is wrong. You may need to mark it."
+
+
+def test_other_contacts_are_masked_by_their_full_name_only(masker: PiiMasker) -> None:
+    s = masker.session(KnownValues(people=("Kavindu Ranasinghe",), contacts=("Rhea May Ocampo",)))
+    out = s.mask("Rhea May Ocampo wrote about the salary for May.").text
+    assert out == "<PERSON_1> wrote about the salary for May."
+
+
+# a single-word guide term never exempts or cuts a name (rulings R-c, final review I5)
+
+
+@pytest.fixture
+def guide_masker(name_analyzer: object) -> PiiMasker:
+    return PiiMasker(Allowlist.from_terms(file_terms(), ["Mark", "May", "Grace", "Pass Mark"]))
+
+
+@pytest.mark.parametrize(
+    ("known", "text", "gone"),
+    [
+        ((), "Jhun Mark Villanueva cannot log in.", ["Jhun", "Mark", "Villanueva"]),
+        (
+            (),
+            "Please ask Mary Grace Santos and Rhea May Ocampo.",
+            ["Mary", "Grace", "Santos", "Rhea", "May", "Ocampo"],
+        ),
+        (("Jhun Mark Villanueva", "Ana Cruz"), "Hi Mark, the report fails.", ["Mark"]),
+        (("Ana Cruz", "Mary Grace Santos"), "Thanks Grace.", ["Grace"]),
+    ],
+)
+def test_a_single_word_guide_term_never_exempts_or_cuts_a_name(
+    guide_masker: PiiMasker, known: tuple[str, ...], text: str, gone: list[str]
+) -> None:
+    out = guide_masker.session(KnownValues(people=known)).mask(text).text
+    assert [g for g in gone if re.search(rf"\b{g}\b", out)] == [], out
+
+
+def test_one_name_cut_by_nothing_is_one_placeholder(guide_masker: PiiMasker) -> None:
+    out = guide_masker.mask("Jhun Mark Villanueva cannot log in.").text
+    assert out == "<PERSON_1> cannot log in."
+
+
+def test_a_multi_word_guide_term_still_exempts_a_known_word(guide_masker: PiiMasker) -> None:
+    s = guide_masker.session(KnownValues(people=("Jhun Mark Villanueva", "Ana Cruz")))
+    assert s.mask("The Pass Mark is 40, Mark.").text == "The Pass Mark is 40, <PERSON_1>."
+
+
+def test_a_hand_kept_single_word_term_still_exempts_a_name(masker: PiiMasker) -> None:
+    assert masker.mask("Hasitha says the Timesheet fails").text == (
+        "<PERSON_1> says the Timesheet fails"
+    )
+
+
+# product words, labels and label names (final review M2, M3)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "System.NullReferenceException at LeaveApply; SqlException",
+        "PhilHealth and Pag-IBIG, BPJS Ketenagakerjaan and BPJS Kesehatan",
+        "Tunjangan Hari Raya before Lebaran; Vesak holiday; Alphalist; EPF, ETF and SSS",
+    ],
+)
+def test_product_and_statutory_words_are_kept(masker: PiiMasker, text: str) -> None:
+    assert masker.mask(text).text == text
+
+
+def test_labels_stay_and_their_values_are_masked(masker: PiiMasker) -> None:
+    assert masker.mask("NIC: 901234567V Tel: 0771234567").text == (
+        "NIC: <NATIONAL_ID_1> Tel: <PHONE_1>"
+    )
+
+
+def test_an_all_caps_name_after_a_label_is_masked(masker: PiiMasker) -> None:
+    out = masker.mask("EMPLOYEE: TISSA KARUNARATNE\nDOB: 12/05/1990").text
+    assert out == "EMPLOYEE: <PERSON_1>\n<DOB_1>"

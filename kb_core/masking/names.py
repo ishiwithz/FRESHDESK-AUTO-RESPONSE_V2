@@ -1,18 +1,27 @@
 """Layer 4: people's names.
 
 Three detectors feed this layer:
-* Presidio with the spaCy `en_core_web_lg` model finds names in running text;
+* Presidio with the spaCy `en_core_web_lg` model finds names in running text. A name it runs
+  over a line break, a tab or a "|" is cut there (no name spans two lines or two cells), and a
+  piece on a later line that starts with a job-title word ("Senior HR Executive" under a
+  signature) is dropped;
 * a salutation rule finds the names a language model often misses: one to three capitalised words
-  straight after "Hi", "Hello", "Dear", "Thanks", "Thank you" or "Attn:", or on the line after a
-  closing such as "Regards," or "Thanks,";
+  straight after "Hi", "Hello", "Dear", "Thanks", "Thank you" or "Attn:"; on the line after a
+  closing ("Regards", "Thanks & Regards", "Kind regards", "Best", "Cheers", "Sincerely", "Yours
+  faithfully", "Rgds", "BR", ...; the comma is optional and one blank line may come first), unless
+  that line is only a title or a team ("HR Manager", "Payroll Team"); and one to four capitalised
+  or ALL-CAPS words after a label ("Name:", "Employee:", "Employee Name:", "Requester:");
 * a backstop takes a run of one to three capitalised words that the model's own vocabulary has
   never seen ("Thusitha Hettiarachchi"): Presidio misses a third of such names in running text,
   and a capitalised word without a vector is almost never an English word. All-capital words
-  (OTP), words with digits, single letters and the words below are not taken.
+  (OTP), words with digits, single letters, code identifiers (a capital inside the word after its
+  first two letters, as in "LeaveApply", or a word ending in Exception or Error) and the words
+  below are not taken.
 
-Words that follow a greeting but are not people ("Team", "Sir", "All", ...) and "To whom it may
-concern" are never reported, whichever detector finds them. Both detectors only produce `Span`s.
-The text is never logged, and the model runs on this machine.
+Words that follow a greeting but are not people ("Team", "Sir", "All", ...), field labels ("NIC",
+"Tel") and "To whom it may concern" are never reported, whichever detector finds them. The
+detectors only produce `Span`s. The text is never logged, and the model runs on this machine.
+`is_english_word` tells an everyday English word ("May", "Mark") from a name for the other layers.
 """
 
 from __future__ import annotations
@@ -95,8 +104,33 @@ _NOT_NAMES = frozenset(
         "plz",
         "inbox",
         "fyi",
+        # Field labels the model sometimes tags: "NIC: 901234567V", "Tel: 077 ...".
+        "nic",
+        "tel",
+        "mobile",
+        "mob",
+        "phone",
+        "fax",
+        "email",
+        "dob",
+        "epf",
+        "etf",
+        "ext",
     }
 )
+# Words that start a job title or a team, on the line under a name or after a closing.
+_TITLE_WORDS = frozenset(
+    {
+        "senior", "junior", "assistant", "associate", "executive", "manager", "officer",
+        "analyst", "head", "lead", "director", "engineer", "consultant", "coordinator",
+        "specialist", "administrator", "admin", "accountant", "supervisor", "clerk", "intern",
+        "trainee", "chief", "deputy", "general", "hr", "hris", "payroll", "finance", "accounts",
+        "it", "team", "department", "dept", "human", "resources", "operations", "sales",
+        "marketing", "technical", "support", "group", "ceo", "cfo", "coo", "cto", "vp",
+        "president", "secretary", "partner", "developer", "architect", "designer", "service",
+        "services", "desk", "helpdesk", "customer", "office", "branch",
+    }
+)  # fmt: skip
 _NOT_NAME_PHRASE = re.compile(r"(?<!\w)to\s+whom\s+it\s+may\s+concern(?!\w)", re.IGNORECASE)
 _WORDS = re.compile(r"[^\W\d_]+")
 
@@ -121,11 +155,25 @@ _GREETING = re.compile(
     rf"(?<!\w)(?:(?P<lead>(?i:hi|hello|dear|thanks|thank{_BLANKS}+you)){_BLANKS}+|(?i:attn):{_BLANKS}*)"
     rf"(?P<name>{_NAME})"
 )
+_B = _BLANKS
+_CLOSING_WORDS = (
+    rf"(?:thanks|thank{_B}+you|many{_B}+thanks){_B}*(?:&|and){_B}*(?:best{_B}+|kind{_B}+)?regards"
+    rf"|(?:kind|kindest|warm|warmest|best|with{_B}+best){_B}+regards|best{_B}+wishes"
+    rf"|yours{_B}+(?:sincerely|faithfully|truly)|regards|best|cheers|sincerely|rgds|regds"
+    rf"|b\.?{_B}?rgds|br|thank{_B}+you|thanks|many{_B}+thanks|tks|thx"
+)
+# The closing alone on its line (comma optional), at most one blank line, then the name.
 _CLOSING = re.compile(
-    rf"^{_BLANKS}*(?i:best{_BLANKS}+regards|regards|thank{_BLANKS}+you|thanks)"
-    rf"{_BLANKS}*,{_BLANKS}*\r?\n{_BLANKS}*(?P<name>{_NAME})",
+    rf"^{_B}*(?i:{_CLOSING_WORDS}){_B}*[,.!]?{_B}*\r?\n(?:{_B}*\r?\n)?{_B}*(?P<name>{_NAME})",
     re.MULTILINE,
 )
+_INITIAL = r"[A-ZÀ-ÖØ-Þ]\."
+_LABEL_NAME = rf"(?:{_WORD}|{_INITIAL})(?:{_B}*(?:{_WORD}|{_INITIAL})){{0,3}}"
+_LABELLED = re.compile(
+    rf"(?<![\w-])(?i:(?:(?:employee|emp|staff|full|first|last|given|requester){_B}+)?name"
+    rf"|employee|requester){_B}*:{_B}*(?P<name>{_LABEL_NAME})"
+)
+_BREAK = re.compile(r"[\r\n\t|]+")
 
 
 @cache
@@ -198,14 +246,33 @@ def _greeting_names(text: str) -> Iterable[Span]:
             yield span
 
 
+def _is_title(token: str) -> bool:
+    words = _WORDS.findall(token.casefold())
+    return bool(words) and all(word in _TITLE_WORDS or word in _NOT_NAMES for word in words)
+
+
+def _closing_names(text: str) -> Iterable[Span]:
+    """The name on the line after a closing, unless that line is a title or a team."""
+    for m in _CLOSING.finditer(text):
+        if not _is_title(m.group("name")):
+            yield Span(m.start("name"), m.end("name"), KIND, LAYER)
+
+
+_WORD_BEFORE = re.compile(rf"[^\W\d_]{_BLANKS}*$")
+
+
+def _labelled_names(text: str) -> Iterable[Span]:
+    """Names after "Name:", "Employee:", "Employee Name:" or "Requester:" (not "Shift Name:")."""
+    for m in _LABELLED.finditer(text):
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        if not _WORD_BEFORE.search(text, line_start, m.start()):
+            yield Span(m.start("name"), m.end("name"), KIND, LAYER)
+
+
 def salutations(text: str) -> list[Span]:
-    """Names after a greeting or a closing; needs no model."""
+    """Names after a greeting, a closing or a label; needs no model."""
     return _without_non_names(
-        text,
-        (
-            *_greeting_names(text),
-            *(Span(m.start("name"), m.end("name"), KIND, LAYER) for m in _CLOSING.finditer(text)),
-        ),
+        text, (*_greeting_names(text), *_closing_names(text), *_labelled_names(text))
     )
 
 
@@ -222,8 +289,59 @@ def is_unknown_word(word: str) -> bool:
     return bool(parts) and not any(_has_vector(part) for part in parts)
 
 
+@cache
+def _lexicon() -> frozenset[str]:
+    """English words the model's own pipeline lists: its lemmatizer index and its stop words."""
+    nlp_engine: Any = analyzer().nlp_engine  # Presidio's spaCy engine, as in `_has_vector`
+    nlp = nlp_engine.nlp[_LANGUAGE]
+    words: set[str] = set(nlp.Defaults.stop_words)
+    if "lemmatizer" in nlp.pipe_names:
+        lookups = nlp.get_pipe("lemmatizer").lookups
+        if lookups.has_table("lemma_index"):
+            index = lookups.get_table("lemma_index")
+            for key in index:
+                words.update(index[key])
+    return frozenset(words)
+
+
+@cache
+def not_name_words() -> frozenset[str]:
+    """Words that never stand for a person on their own: stop words, greetings and courtesy
+    words, field labels and job titles (lower case)."""
+    from spacy.lang.en.stop_words import STOP_WORDS
+
+    return frozenset(STOP_WORDS) | _NOT_NAMES | _TITLE_WORDS
+
+
+def is_english_word(word: str) -> bool:
+    """Whether a word is an everyday English word ("May", "Mark", "Grace", "Will").
+
+    The word in lower case must have a vector in the model's vocabulary and be listed in the
+    model's English lexicon (lemmatizer index or stop words). A vector alone is not enough: the
+    vocabulary has vectors for most given names and surnames ("perera", "kasun").
+    """
+    lower = word.lower()
+    return lower in _lexicon() and _has_vector(lower)
+
+
+# A capital right after a letter ("LeaveApply"); not one after "'" or "-" ("D'Silva", "Anne-Marie").
+_INNER_CAPITAL = re.compile(r"(?<=[^\W\d_])[A-ZÀ-ÖØ-Þ]")
+_CODE_SUFFIX = re.compile(r"(?:Exception|Error)$")
+
+
+def _is_code_word(word: str) -> bool:
+    """An identifier, not a name: a capital inside it after its first two letters, or a name
+    that ends in Exception or Error ("LeaveApply", "SqlException", "ParseError")."""
+    return bool(_INNER_CAPITAL.search(word, 2) or _CODE_SUFFIX.search(word))
+
+
 def _backstop_word(word: str) -> bool:
-    return not word.isupper() and not _is_non_name(word) and is_unknown_word(word)
+    return (
+        not word.isupper()
+        and not _is_code_word(word)
+        and not _is_non_name(word)
+        and is_unknown_word(word)
+    )
 
 
 def unknown_words(text: str) -> list[Span]:
@@ -258,18 +376,62 @@ def unknown_words(text: str) -> list[Span]:
     return _without_non_names(text, spans)
 
 
+def _pieces(text: str, start: int, end: int) -> list[Span]:
+    """A model span cut at line breaks, tabs and "|", each piece trimmed to its words.
+
+    A piece after the first is dropped when it starts with a job-title word: the model often runs
+    a signature's name into the title line under it ("Dilani Jayawardena\\nSenior").
+    """
+    bounds = [start]
+    for m in _BREAK.finditer(text, start, end):
+        bounds += [m.start(), m.end()]
+    bounds.append(end)
+    pieces = []
+    for i in range(0, len(bounds), 2):
+        words = list(_NON_BLANK.finditer(text, bounds[i], bounds[i + 1]))
+        if not words or (i > 0 and _is_title(words[0].group())):
+            continue
+        pieces.append(Span(words[0].start(), words[-1].end(), KIND, LAYER))
+    return pieces
+
+
 def _model_names(text: str) -> list[Span]:
     results = analyzer().analyze(
         text=text, language=_LANGUAGE, entities=["PERSON"], score_threshold=MIN_SCORE
     )
-    return _without_non_names(text, (Span(r.start, r.end, KIND, LAYER) for r in results))
+    return _without_non_names(text, (p for r in results for p in _pieces(text, r.start, r.end)))
 
 
-def find(text: str) -> list[Span]:
-    """Layer-4 PERSON spans in text order; a name two detectors find is one span."""
-    if not text.strip():
-        return []
-    spans = set(_model_names(text)) | set(salutations(text)) | set(unknown_words(text))
+_NEXT_WORD = re.compile(rf"[ \u00a0]+(?P<word>{_WORD})(?!\w)")  # in the same cell: no tab
+
+
+def _is_proper_noun(word: str) -> bool:
+    """A capitalised word the English lexicon does not list: a name, not a word ("Ocampo")."""
+    bare = _POSSESSIVE.sub("", word)
+    return (
+        not bare.isupper()
+        and not _is_code_word(bare)
+        and bare.casefold() not in not_name_words()
+        and bare.lower() not in _lexicon()
+    )
+
+
+def _extended(text: str, span: Span) -> Span:
+    """A name with the rest of it that the model left out: the next word on the line when it
+    is a proper noun, or the next two when an everyday word stands between ("Rhea" + "May
+    Ocampo", where the model took "May" for the month)."""
+    first = _NEXT_WORD.match(text, span.end)
+    if first is None:
+        return span
+    if _is_proper_noun(first["word"]):
+        return Span(span.start, first.end(), KIND, LAYER)
+    second = _NEXT_WORD.match(text, first.end())
+    if second is not None and not _is_non_name(first["word"]) and _is_proper_noun(second["word"]):
+        return Span(span.start, second.end(), KIND, LAYER)
+    return span
+
+
+def _merged(spans: Iterable[Span]) -> list[Span]:
     merged: list[Span] = []
     for span in sorted(spans, key=lambda s: (s.start, s.end)):
         if merged and span.start < merged[-1].end:  # the same name seen by two detectors
@@ -277,3 +439,11 @@ def find(text: str) -> list[Span]:
         else:
             merged.append(span)
     return merged
+
+
+def find(text: str) -> list[Span]:
+    """Layer-4 PERSON spans in text order; a name two detectors find is one span."""
+    if not text.strip():
+        return []
+    spans = set(_model_names(text)) | set(salutations(text)) | set(unknown_words(text))
+    return _merged(_extended(text, span) for span in _merged(spans))

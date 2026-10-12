@@ -236,10 +236,7 @@ def test_a_short_one_word_name_is_not_used_without_its_suffix(company: str) -> N
 
 def test_only_a_company_loses_its_suffix() -> None:
     kv = KnownValues(people=("Nimal Perera Ltd",))
-    assert known.find("Nimal Perera wrote", kv) == [
-        Span(0, 5, "PERSON", 1),
-        Span(6, 12, "PERSON", 1),
-    ]
+    assert known.find("Nimal Perera wrote", kv) == [Span(0, 12, "PERSON", 1)]  # a run of words
 
 
 def test_a_name_with_the_suffix_in_the_middle_is_left_alone() -> None:
@@ -398,7 +395,7 @@ def test_words_of_fewer_than_three_letters_are_not_masked_on_their_own() -> None
 
 def test_name_particles_and_titles_are_not_masked_on_their_own() -> None:
     kv = KnownValues(people=("Ahmad bin Hassan", "Rico Dela Cruz", "Dr. Nimal van Perera"))
-    text = "bin Dela van Dr Ahmad Hassan Rico Cruz Nimal Perera"
+    text = "bin Dela van Dr Ahmad, Hassan Rico, Cruz Nimal, Perera"
     assert [t for _, t in covered(text, kv)] == [
         "Ahmad",
         "Hassan",
@@ -407,11 +404,12 @@ def test_name_particles_and_titles_are_not_masked_on_their_own() -> None:
         "Nimal",
         "Perera",
     ]
+    assert covered("van Dr went", kv) == []  # a run needs a word that can stand alone
 
 
 def test_punctuation_around_a_word_of_the_name_is_ignored() -> None:
     kv = KnownValues(people=("Perera, Nimal", "D'Silva Anne-Marie"))
-    assert [t for _, t in covered("Perera Nimal, D'Silva and Anne-Marie", kv)] == [
+    assert [t for _, t in covered("Perera wrote. Nimal, D'Silva and Anne-Marie", kv)] == [
         "Perera",
         "Nimal",
         "D'Silva",
@@ -433,3 +431,90 @@ def test_a_hyphen_is_a_boundary_so_a_name_glued_to_a_neighbour_is_found() -> Non
 def test_words_of_a_company_are_not_known_on_their_own() -> None:
     kv = KnownValues(companies=("Lakeview Apparel Pvt Ltd",))
     assert [t for _, t in covered("Lakeview and Apparel", kv)] == []
+
+
+# spellings of a single word (final review I4)
+
+LOWER_TOO = known.WordRules(lower_too=lambda w: w.lower() in {"karunaratne", "nimesha", "kasun"})
+EVERYDAY = known.WordRules(everyday=lambda w: w.lower() in {"may", "mark", "grace", "will"})
+
+
+def test_an_all_caps_name_is_found_capitalised_and_its_unknown_words_in_lower_case() -> None:
+    kv = KnownValues(people=("TISSA KARUNARATNE",))
+    text = "pls ask tissa. Thanks Tissa. Karunaratne approved; karunaratne too."
+    found = [t for _, t in covered_with(text, kv, LOWER_TOO)]
+    assert found == ["Tissa", "Karunaratne", "karunaratne"]
+
+
+def test_a_one_word_name_with_no_vector_is_found_in_lower_case() -> None:
+    assert covered_with("nimesha asked", KnownValues(people=("Nimesha",)), LOWER_TOO) == [
+        ("PERSON", "nimesha")
+    ]
+    assert covered_with("TISSA and Tissa", KnownValues(people=("TISSA",)), LOWER_TOO) == [
+        ("PERSON", "TISSA"),
+        ("PERSON", "Tissa"),
+    ]
+
+
+@pytest.mark.parametrize("stored", ["kasun.perera", "kasun_perera", "Kasun.Perera"])
+def test_a_one_token_name_joined_by_dots_or_underscores_is_read_as_words(stored: str) -> None:
+    kv = KnownValues(people=(stored,))
+    assert [t for _, t in covered_with("Hi Kasun, Perera here", kv)] == ["Kasun", "Perera"]
+
+
+# rulings R-a: everyday words of a name, other contacts
+
+
+def covered_with(
+    text: str, kv: KnownValues, rules: known.WordRules | None = None
+) -> list[tuple[str, str]]:
+    spans = known.find(text, kv, rules or known.WordRules())
+    return [(s.kind, text[s.start : s.end]) for s in spans]
+
+
+@pytest.mark.parametrize(
+    ("text", "found"),
+    [
+        ("the salary for May is wrong", []),
+        ("Mark the attendance", []),
+        ("Hi May, the salary is wrong", ["May"]),
+        ("Thanks, Grace", ["Grace"]),
+        ("Ms May approved it", ["May"]),
+        ("@Mark pls check", ["Mark"]),
+        ("Rhea May wrote", ["Rhea May"]),
+        ("May Ocampo wrote", ["May Ocampo"]),
+        ("RHEA MAY OCAMPO wrote", ["RHEA MAY OCAMPO"]),
+        ("Ocampo wrote", ["Ocampo"]),
+    ],
+)
+def test_an_everyday_word_of_a_name_needs_a_greeting_a_title_or_the_rest_of_the_name(
+    text: str, found: list[str]
+) -> None:
+    kv = KnownValues(people=("Rhea May Ocampo", "Jhun Mark Villanueva", "Mary Grace Santos"))
+    assert [t for _, t in covered_with(text, kv, EVERYDAY)] == found
+
+
+def test_two_or_more_words_of_a_name_are_one_span() -> None:
+    kv = KnownValues(people=("Jhun Mark Villanueva",))
+    assert covered_with("Mark Villanueva and Villanueva Jhun", kv, EVERYDAY) == [
+        ("PERSON", "Mark Villanueva"),
+        ("PERSON", "Villanueva Jhun"),
+    ]
+
+
+def test_a_run_of_name_words_keeps_the_case_rule_of_single_words() -> None:
+    kv = KnownValues(people=("Mark Will",))
+    assert covered_with("I will mark it", kv, EVERYDAY) == []
+
+
+def test_other_contacts_are_found_by_their_full_name_only() -> None:
+    kv = KnownValues(contacts=("Ana Cruz", "Kasun"))
+    assert covered_with("Ana Cruz wrote. Thanks Ana, ask Cruz and Kasun", kv) == [
+        ("PERSON", "Ana Cruz"),
+        ("PERSON", "Kasun"),
+    ]
+
+
+def test_names_of_is_the_same_rule_at_another_layer() -> None:
+    spans = known.names_of("Pradeep wrote, then Pradeep Kumara", ("Pradeep Kumara",), layer=4)
+    assert [(s.layer, s.start, s.end) for s in spans] == [(4, 0, 7), (4, 20, 34)]

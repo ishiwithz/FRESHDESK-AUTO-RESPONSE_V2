@@ -4,6 +4,11 @@ Terms come from the guides (`guide_terms` reads them from the database) and from
 `allowlist.txt` that ships next to this file. A detected span is covered when it lies wholly
 inside an occurrence of a term in the text, so "Grace" inside "Grace Period" is left alone but
 a lone "Grace" is still masked.
+
+A single-word term that only the guides give ("Mark", "May", "Grace" as bold UI words) never
+covers or cuts a name (a PERSON or COMPANY span): such words are also given names. Multi-word
+terms ("Pass Mark", "Grace Period") and the hand-kept terms, which are product vocabulary by
+policy, do.
 """
 
 import re
@@ -13,9 +18,11 @@ from typing import Any
 
 import psycopg
 
-from kb_core.masking.engine import Span
+from kb_core.masking.engine import Kind, Span
 
 type Conn = psycopg.Connection[dict[str, Any]]
+
+_NAME_KINDS: frozenset[Kind] = frozenset({"PERSON", "COMPANY"})
 
 ALLOWLIST_FILE = Path(__file__).parent / "allowlist.txt"
 
@@ -65,29 +72,50 @@ def _term_pattern(term: str) -> re.Pattern[str]:
 class Allowlist:
     """Terms indexed by their casefolded first word, so a lookup touches only a few of them."""
 
-    def __init__(self, index: dict[str, list[str]], max_words: int) -> None:
+    def __init__(
+        self,
+        index: dict[str, list[str]],
+        max_words: int,
+        not_for_names: frozenset[str] = frozenset(),
+    ) -> None:
         self._index = index
         self._max_words = max_words
         self._count = sum(len(terms) for terms in index.values())
         self._patterns: dict[str, re.Pattern[str]] = {}
+        self._not_for_names = not_for_names  # casefolded single-word guide terms
 
     @classmethod
-    def from_terms(cls, terms: Iterable[str]) -> "Allowlist":
+    def from_terms(cls, terms: Iterable[str], guide_terms: Iterable[str] = ()) -> "Allowlist":
+        """`terms` are hand-kept; `guide_terms` come from the guides (see the module doc)."""
         seen: set[str] = set()
         index: dict[str, list[str]] = {}
         max_words = 0
-        for raw in terms:
-            term = _clean_term(raw)
-            first = _WORD.search(term)
-            if first is None or term.casefold() in seen:
-                continue
-            seen.add(term.casefold())
-            index.setdefault(first.group().casefold(), []).append(term)
-            max_words = max(max_words, len(_WORD.findall(term)))
-        return cls(index, max_words)
+        trusted: set[str] = set()
+        single_guide_words: set[str] = set()
+        for source, raws in (("file", terms), ("guide", guide_terms)):
+            for raw in raws:
+                term = _clean_term(raw)
+                first = _WORD.search(term)
+                if first is None:
+                    continue
+                key = term.casefold()
+                if source == "file":
+                    trusted.add(key)
+                elif " " not in term:
+                    single_guide_words.add(key)
+                if key in seen:
+                    continue
+                seen.add(key)
+                index.setdefault(first.group().casefold(), []).append(term)
+                max_words = max(max_words, len(_WORD.findall(term)))
+        return cls(index, max_words, frozenset(single_guide_words - trusted))
 
     def __len__(self) -> int:
         return self._count
+
+    def _counts_for(self, term: str, span: Span) -> bool:
+        """A single-word guide term does not count for a name."""
+        return span.kind not in _NAME_KINDS or term.casefold() not in self._not_for_names
 
     def covers(self, text: str, span: Span) -> bool:
         """True if text[span.start:span.end] lies inside one occurrence of an allow-list term."""
@@ -98,6 +126,8 @@ class Allowlist:
             if word is None:
                 continue
             for term in self._index.get(word.group().casefold(), ()):
+                if not self._counts_for(term, span):
+                    continue
                 found = self._pattern(term).match(text, start)
                 if found is not None and found.end() >= span.end:
                     return True
@@ -115,6 +145,8 @@ class Allowlist:
             if word is None:
                 continue
             for term in self._index.get(word.group().casefold(), ()):
+                if not self._counts_for(term, span):
+                    continue
                 found_term = self._pattern(term).match(text, start)
                 if found_term is not None and found_term.end() > span.start:
                     found.append((start, found_term.end()))
@@ -123,7 +155,8 @@ class Allowlist:
     def trim(self, text: str, span: Span) -> list[Span]:
         """The parts of `span` outside the term occurrences that overlap it (blank parts dropped).
 
-        A span with no term in it comes back unchanged.
+        A span with no term in it comes back unchanged. For a name, a single-word guide term
+        never cuts (see the module doc).
         """
         cuts = sorted(self.occurrences(text, span))
         if not cuts:

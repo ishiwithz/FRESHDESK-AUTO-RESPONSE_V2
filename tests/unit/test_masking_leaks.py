@@ -39,6 +39,14 @@ def test_synthetic_leak_corpus(masker: PiiMasker, ticket: dict[str, Any]) -> Non
 
 
 @pytest.mark.parametrize("ticket", TICKETS, ids=IDS)
+def test_no_mapping_value_holds_a_line_break(masker: PiiMasker, ticket: dict[str, Any]) -> None:
+    s = masker.session(KnownValues(**ticket["known"]))
+    for part in ticket["parts"]:
+        s.mask(part)
+    assert [p for p, v in s.mapping.items() if "\n" in v] == [], ticket["id"]
+
+
+@pytest.mark.parametrize("ticket", TICKETS, ids=IDS)
 def test_masked_corpus_text_has_no_leaks(masker: PiiMasker, ticket: dict[str, Any]) -> None:
     s = masker.session(KnownValues(**ticket["known"]))
     out = " ".join(s.mask(part).text for part in ticket["parts"])

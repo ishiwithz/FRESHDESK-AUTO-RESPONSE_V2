@@ -250,19 +250,19 @@
     {
       "id": "T09-phone-formats",
       "known": {
-        "people": ["Kasun Rajapaksa", "Menaka Liyanage"],
+        "people": ["Kasun Ratnasiri", "Menaka Liyanage"],
         "emails": ["kasun.r@example.lk"],
         "phones": ["0771234567"],
         "companies": ["Harbourview Logistics"]
       },
       "parts": [
         "Cannot receive the login code sms",
-        "Hi,\n\nI am Kasun Rajapaksa from Harbourview Logistics. The login code for SSHR never reaches +94 77 123 4567. My alternate is +94771234567 and my landline is 077–123 4567.",
+        "Hi,\n\nI am Kasun Ratnasiri from Harbourview Logistics. The login code for SSHR never reaches +94 77 123 4567. My alternate is +94771234567 and my landline is 077–123 4567.",
         "Hello Kasun,\n\nThe sms gateway for Harbourview Logistics was down. I have asked Roshan Amarasinghe from our infrastructure team to resend it. Is 077 123 4567 still the best number?\n\nRegards,\nMenaka Liyanage",
         "Yes. If it fails again send it to kasun.r@example.lk instead."
       ],
       "planted": [
-        "Kasun Rajapaksa",
+        "Kasun Ratnasiri",
         "Menaka Liyanage",
         "Roshan Amarasinghe",
         "Harbourview Logistics",
@@ -452,6 +452,80 @@
         "3,750.00"
       ],
       "keep": ["Emp No", "OT Amount"]
+    },
+    {
+      "id": "T16-signatures-with-titles",
+      "known": {
+        "people": ["Dilani Jayawardena", "Kavindu Ranasinghe"],
+        "emails": ["dilani.j@example.lk"],
+        "phones": ["+94812223344"],
+        "companies": ["Riverstone Plantations"]
+      },
+      "parts": [
+        "Leave report blank for the Kandy branch",
+        "Hi Support,\n\nThe leave report for the Kandy branch is blank since Monday.\n\nThanks & Regards,\nDilani Jayawardena\nSenior HR Executive\nRiverstone Plantations",
+        "Hi Dilani,\n\nThe report reads approved leave only. Please approve the pending requests first.\n\nKind regards,\n\nKavindu Ranasinghe\nSupport Engineer",
+        "Approved now and it works. Our payroll lead will check the totals.\n\nYours faithfully\nNirosha Gamlath\nPayroll Officer\nRiverstone Plantations"
+      ],
+      "planted": [
+        "Dilani Jayawardena",
+        "Dilani",
+        "Jayawardena",
+        "Kavindu Ranasinghe",
+        "Nirosha Gamlath",
+        "Riverstone Plantations"
+      ],
+      "keep": ["Senior HR Executive", "Support Engineer", "Payroll Officer"]
+    },
+    {
+      "id": "T17-names-that-come-back",
+      "known": {
+        "people": ["Shehan Liyanage", "Madushi Karunaratne"],
+        "emails": ["shehan.l@example.lk"],
+        "phones": ["+94713334455"],
+        "companies": ["Lotus Engineering"]
+      },
+      "parts": [
+        "Leave not approved for two staff",
+        "Hi,\n\nPradeep raised this with me. The leave of Pradeep Kumarasinghe is not approved yet, and the same for Ishara Wijewardena of Lotus Engineering. Pradeep - please confirm the dates.\n\nRegards,\nShehan Liyanage",
+        "Hi Shehan,\n\nThe approver of both requests is on leave. Please ask Ishara to delegate the approval to another approver.\n\nThanks,\nMadushi Karunaratne",
+        "@Pradeep pls check. ISHARA confirmed the delegation, and Kumarasinghe saw it too."
+      ],
+      "planted": [
+        "Pradeep Kumarasinghe",
+        "Pradeep",
+        "Kumarasinghe",
+        "Ishara Wijewardena",
+        "Ishara",
+        "Shehan Liyanage",
+        "Shehan",
+        "Madushi Karunaratne",
+        "Lotus Engineering"
+      ],
+      "keep": ["approver"]
+    },
+    {
+      "id": "T18-closings-of-the-region",
+      "known": {
+        "people": ["Lakshan Bandara", "Ruvini Dissanayake"],
+        "emails": ["lakshan.b@example.lk"],
+        "phones": ["+94725556677"],
+        "companies": ["Coastline Hotels"]
+      },
+      "parts": [
+        "Bonus not visible in ESS",
+        "Hi,\n\nThe bonus for October is not visible in ESS for our staff at Coastline Hotels.\n\nThanks and Regards,\nNimesh Fernando",
+        "Hi Lakshan,\n\nPlease share a screenshot of the ESS page that shows the bonus.\n\nBest Regards\nRuwan Kumara",
+        "Attached the screenshot.\n\nRegards,\n\nPradeep Kumara\n\nB.Rgds,\nHiruni Abeykoon\nHR Team"
+      ],
+      "planted": [
+        "Nimesh Fernando",
+        "Ruwan Kumara",
+        "Pradeep Kumara",
+        "Hiruni Abeykoon",
+        "Coastline Hotels"
+      ],
+      "keep": ["ESS", "HR Team"]
     }
   ]
 }

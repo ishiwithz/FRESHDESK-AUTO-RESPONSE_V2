@@ -37,3 +37,17 @@ Geofence
 Geofencing
 Rostering
 Clawback
+#
+# Regional statutory schemes and holidays the guides may not name (final review M2).
+PhilHealth
+Pag-IBIG
+Alphalist
+BPJS
+Ketenagakerjaan
+Kesehatan
+Tunjangan Hari Raya
+Lebaran
+Vesak
+EPF
+ETF
+SSS

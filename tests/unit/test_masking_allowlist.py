@@ -229,3 +229,39 @@ def test_an_empty_allowlist_trims_nothing() -> None:
     assert Allowlist.from_terms([]).trim("Kasun", Span(0, 5, "PERSON", 4)) == [
         Span(0, 5, "PERSON", 4)
     ]
+
+
+# a single-word guide term never exempts or cuts a name (rulings R-c)
+
+GUIDE = Allowlist.from_terms(["Payslip"], ["Mark", "May", "Pass Mark", "Payslip"])
+
+
+def test_a_single_word_guide_term_does_not_cover_a_name() -> None:
+    text = "Hi Mark, the Pass Mark is 40"
+    assert not GUIDE.covers(text, Span(3, 7, "PERSON", 4))
+    assert not GUIDE.covers(text, Span(3, 7, "PERSON", 1))
+    assert not GUIDE.covers(text, Span(3, 7, "COMPANY", 1))
+    assert GUIDE.covers(text, Span(18, 22, "PERSON", 1))  # inside "Pass Mark"
+
+
+def test_a_single_word_guide_term_still_covers_other_kinds() -> None:
+    assert GUIDE.covers("Mark", Span(0, 4, "NUMBER", 5))
+
+
+def test_a_hand_kept_single_word_term_covers_a_name_even_if_a_guide_has_it_too() -> None:
+    assert GUIDE.covers("the Payslip fails", Span(4, 11, "PERSON", 4))
+
+
+def test_a_single_word_guide_term_never_cuts_a_name() -> None:
+    text = "Jhun Mark Villanueva and Rhea May Ocampo"
+    assert GUIDE.trim(text, Span(0, 20, "PERSON", 4)) == [Span(0, 20, "PERSON", 4)]
+    assert GUIDE.trim(text, Span(25, 40, "PERSON", 4)) == [Span(25, 40, "PERSON", 4)]
+
+
+def test_a_multi_word_guide_term_still_cuts_a_name() -> None:
+    text = "Kasun Pass Mark"
+    assert GUIDE.trim(text, Span(0, 15, "PERSON", 4)) == [Span(0, 6, "PERSON", 4)]
+
+
+def test_both_sources_count_once() -> None:
+    assert len(GUIDE) == 4

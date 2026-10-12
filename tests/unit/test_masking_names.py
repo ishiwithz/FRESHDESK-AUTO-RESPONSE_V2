@@ -121,6 +121,145 @@ def test_a_name_on_the_line_after_a_closing_may_be_indented() -> None:
     assert rule("Thanks,\n   Ruwan") == ["Ruwan"]
 
 
+# the region's sign-offs (final review I2): comma optional, one blank line allowed
+
+CLOSINGS = [
+    "Thanks & Regards,",
+    "Thanks and Regards,",
+    "Thanks & Best Regards,",
+    "Kind regards,",
+    "Warm Regards,",
+    "Best Regards",
+    "Best regards,",
+    "Best,",
+    "Cheers,",
+    "Sincerely,",
+    "Yours sincerely,",
+    "Yours faithfully",
+    "Yours truly,",
+    "BR,",
+    "Rgds,",
+    "Regds,",
+    "B.Rgds,",
+    "Regards",
+    "Thanks",
+    "Thank you.",
+    "Many thanks,",
+]
+
+
+@pytest.mark.parametrize("closing", CLOSINGS)
+@pytest.mark.parametrize("gap", ["\n", "\n\n", "\r\n\r\n"])
+def test_the_regions_sign_offs_are_closings(closing: str, gap: str) -> None:
+    text = f"The report is blank.\n{closing}{gap}Nimesh Fernando\nHR Officer"
+    assert rule(text) == ["Nimesh Fernando"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Regards,\nHR Manager",
+        "Thanks,\nPayroll Team",
+        "Best Regards\nSenior HR Executive",
+        "Kind regards,\nHR Team",
+    ],
+)
+def test_a_closing_over_a_title_or_a_team_has_no_name(text: str) -> None:
+    assert rule(text) == []
+
+
+# a name after a label (final review M3)
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Name: KAMANI SENEVIRATNE", "KAMANI SENEVIRATNE"),
+        ("EMPLOYEE: TISSA KARUNARATNE\nDOB: 12/05/1990", "TISSA KARUNARATNE"),
+        ("Employee Name: Ruwan Kumara", "Ruwan Kumara"),
+        ("Requester: CHATHURA SILVA", "CHATHURA SILVA"),
+        ("employee name:W. M. Dissanayake", "W. M. Dissanayake"),
+        ("Full Name: Ruwan Kumara Bandara", "Ruwan Kumara Bandara"),
+    ],
+)
+def test_a_name_after_a_label(text: str, name: str) -> None:
+    assert rule(text) == [name]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Shift Name: Morning Shift", "File Name: Payslip March", "Name: n/a", "Employee: 1045"],
+)
+def test_a_label_that_names_no_person(text: str) -> None:
+    assert rule(text) == []
+
+
+# no name runs over a line break (final review I1)
+
+
+def test_a_model_name_is_cut_at_a_line_break_and_a_title_line_is_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "Regards,\nDilani Jayawardena\nSenior HR Executive"
+    start = text.index("Dilani")
+    model_says(monkeypatch, (start, text.index("HR Executive") - 1))  # "...Jayawardena\nSenior"
+    spans = names.find(text)
+    assert [text[s.start : s.end] for s in spans] == ["Dilani Jayawardena"]
+
+
+def test_a_name_that_goes_on_to_the_next_line_keeps_both_pieces(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    text = "Approved by Kasun\nPerera\nyesterday"
+    model_says(monkeypatch, (12, 24))  # "Kasun\nPerera"
+    assert [text[s.start : s.end] for s in names.find(text)] == ["Kasun", "Perera"]
+
+
+def test_a_model_name_is_cut_at_a_tab_or_a_pipe(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = "1045\tPradeep Kumara\tSenior Executive"
+    model_says(monkeypatch, (5, 27))
+    assert [text[s.start : s.end] for s in names.find(text)] == ["Pradeep Kumara"]
+
+
+def test_no_name_span_of_the_real_model_crosses_a_line_break() -> None:
+    text = "Leave report is blank.\n\nRegards,\nDilani Jayawardena\nPayroll Officer\nAcme Group"
+    assert all("\n" not in text[s.start : s.end] for s in names.find(text))
+
+
+# product words and labels the name layer must leave alone (final review M2)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "System.NullReferenceException at LeaveApply",
+        "SqlException in PayrollRun",
+        "ParseError when the file is read",
+    ],
+)
+def test_the_backstop_skips_code_identifiers(text: str) -> None:
+    assert names.unknown_words(text) == []
+
+
+def test_labels_are_not_names() -> None:
+    text = "NIC: 901234567V Tel: 0771234567 Mobile: 0771234568"
+    found = [text[s.start : s.end] for s in names.find(text)]
+    assert not any(w in f for f in found for w in ("NIC", "Tel", "Mobile"))
+
+
+# everyday English words (rulings R-a)
+
+
+@pytest.mark.parametrize("word", ["May", "Mark", "Grace", "Will", "Hope", "June"])
+def test_everyday_words_are_english_words(word: str) -> None:
+    assert names.is_english_word(word)
+
+
+@pytest.mark.parametrize("word", ["Kasun", "Perera", "Nimal", "Pradeep", "Karunaratne"])
+def test_most_given_names_and_surnames_are_not(word: str) -> None:
+    assert not names.is_english_word(word)
+
+
 def test_a_greeting_name_has_at_most_three_words() -> None:
     assert rule("Dear Anne Marie Louise Perera, hello") == ["Anne Marie Louise"]
 
@@ -147,7 +286,7 @@ def test_both_rules_can_fire_in_one_text() -> None:
         "Thanks for the quick reply,\nthe screen is fixed",
         "Regards, ",
         "Regards,\nthe team",
-        "Regards,\n\nRuwan",
+        "Regards,\n\n\nRuwan",  # two blank lines: no longer a signature
         "Hello 12345",
         "Hello I am stuck",
         "Thank you very much.",
@@ -324,3 +463,35 @@ def test_names_two_detectors_see_differently_become_one_span() -> None:
     # The salutation rule takes "Dilani Fernando"; the backstop takes "Dilani" alone.
     assert names.find("Dear Dilani Fernando,") == [Span(5, 20, "PERSON", 4)]
     assert names.find("Hello Thusitha Hettiarachchi\nThanks") == [Span(6, 28, "PERSON", 4)]
+
+
+# the rest of a name the model left out
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Please ask Mary Grace Santos and Rhea May Ocampo.", "Rhea May Ocampo"),
+        ("Please ask Rhea May Ocampo to approve it.", "Rhea May Ocampo"),
+    ],
+)
+def test_a_name_grows_over_the_rest_of_it(text: str, name: str) -> None:
+    assert name in [text[s.start : s.end] for s in names.find(text)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Kasun from Colombo asked",
+        "Approved by Kasun Monday morning",
+        "Ask Kasun Leave Balance first",
+        "Hi Kasun Please check",
+        "Kasun\tPerera wrote",
+        "Kasun, Perera wrote",
+        "Kasun OTP failed",
+    ],
+)
+def test_a_name_does_not_grow_over_words_cells_or_punctuation(text: str) -> None:
+    start = text.index("Kasun")
+    span = Span(start, start + 5, "PERSON", 4)
+    assert names._extended(text, span) == span
