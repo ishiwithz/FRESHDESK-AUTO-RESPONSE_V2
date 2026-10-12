@@ -351,6 +351,107 @@
         "iresha.s@example.org"
       ],
       "keep": ["Cost Centre", "SSHR", "Leave Balance", "HRM", "Grace Period", "HBS", "Freshdesk"]
+    },
+    {
+      "id": "T13-table-tab",
+      "known": {
+        "people": ["Hasini Wickramage", "Dulan Pathirage"],
+        "emails": ["hasini.w@example.lk"],
+        "phones": ["+94775551234"],
+        "companies": ["Riverbend Tea Exports"]
+      },
+      "parts": [
+        "Salary difference for three employees",
+        "Hi Support,\n\nThe October payroll at Riverbend Tea Exports shows the wrong basic for these rows:\n\nEmp No\tName\tBasic Salary\tAllowance\tNIC\n1045\tPradeep Kumara\t85,000.00\t12,500.00\t901234567V\n1046\tSachini Perera\t92,500.00\t10,000.00\t912345678V\n1047\tMalith Gunawardena\t78,250.00\t9,500.00\t923456789V\n\nRegards,\nHasini Wickramage",
+        "Hi Hasini,\n\nThe Basic Salary of these rows comes from the salary revision of September. Please confirm the Allowance for Emp No 1046 as well.\n\nThanks,\nDulan Pathirage",
+        "Confirmed. The revised Basic Salary applies from November; mail hasini.w@example.lk if you need the letters."
+      ],
+      "planted": [
+        "Hasini Wickramage",
+        "Dulan Pathirage",
+        "Hasini",
+        "Riverbend Tea Exports",
+        "hasini.w@example.lk",
+        "1045",
+        "1046",
+        "1047",
+        "Pradeep Kumara",
+        "Sachini Perera",
+        "Malith Gunawardena",
+        "85,000.00",
+        "12,500.00",
+        "92,500.00",
+        "10,000.00",
+        "78,250.00",
+        "9,500.00",
+        "901234567V",
+        "912345678V",
+        "923456789V"
+      ],
+      "keep": ["Basic Salary", "Allowance", "Emp No"]
+    },
+    {
+      "id": "T14-table-pipe",
+      "known": {
+        "people": ["Ana Marie Lopez", "Rafael Mendoza"],
+        "emails": ["ana.lopez@example.ph"],
+        "phones": ["+639175551234"],
+        "companies": ["Bayside Garments Inc"]
+      },
+      "parts": [
+        "Wrong net pay for two staff",
+        "Good day,\n\nPlease check the net pay of these staff for the second cut-off:\n\n| Emp No | Name | Basic | Net Pay |\n|---|---|---|---|\n| 2201 | Jhun Mark Villanueva | 45,000 | 41,250.75 |\n| 2202 | Rhea May Ocampo | 38,000 | 35,100.50 |\n\nThank you,\nAna Marie Lopez",
+        "Hi Ana,\n\nThe Net Pay is lower because the contribution was deducted twice in the second cut-off for Bayside Garments Inc.\n\nRegards,\nRafael Mendoza",
+        "Noted, thanks. Please send the corrected payslips to ana.lopez@example.ph."
+      ],
+      "planted": [
+        "Ana Marie Lopez",
+        "Rafael Mendoza",
+        "Bayside Garments Inc",
+        "ana.lopez@example.ph",
+        "2201",
+        "2202",
+        "Jhun Mark Villanueva",
+        "Jhun",
+        "Villanueva",
+        "Rhea May Ocampo",
+        "Rhea",
+        "Ocampo",
+        "45,000",
+        "41,250.75",
+        "38,000",
+        "35,100.50"
+      ],
+      "keep": ["Emp No", "Net Pay"]
+    },
+    {
+      "id": "T15-table-one-cell-per-line",
+      "known": {
+        "people": ["Tanvir Hossain", "Nusrat Jahan"],
+        "emails": ["tanvir.h@example.com.bd"],
+        "phones": ["+8801711555123"],
+        "companies": ["Meghna Knitwear Ltd"]
+      },
+      "parts": [
+        "Overtime not paid for March",
+        "Hello,\n\nThe overtime of these workers is missing in the March payroll of Meghna Knitwear Ltd. Copied from the report:\n\nEmp No\nName\nOT Amount\n3301\nRafiqul Islam\n4,500.00\n3302\nShirin Akter\n3,750.00\n\nTanvir Hossain",
+        "Dear Tanvir,\n\nThe OT Amount is calculated only after the attendance is approved. Please approve the attendance for March and run the payroll again.\n\nThanks,\nNusrat Jahan",
+        "Done, the attendance is approved now. You can reach me at tanvir.h@example.com.bd."
+      ],
+      "planted": [
+        "Tanvir Hossain",
+        "Tanvir",
+        "Nusrat Jahan",
+        "Meghna Knitwear Ltd",
+        "tanvir.h@example.com.bd",
+        "3301",
+        "3302",
+        "Rafiqul Islam",
+        "Shirin Akter",
+        "4,500.00",
+        "3,750.00"
+      ],
+      "keep": ["Emp No", "OT Amount"]
     }
   ]
 }

@@ -64,6 +64,19 @@ PLANTED: list[tuple[str, list[str]]] = [
     ("2026-10-06 077-123 4567", ["123 4567"]),
     ("Ref 2219-05 077-1234567", ["1234567"]),
     ("2026-10-06 09 30 077-123 4567", ["123 4567"]),
+    # pasted tables (final review C1), on lines of their own
+    (
+        "\nEmp No\tName\tBasic Salary\n2045\tSunethra Dias\t85,000.00\n",
+        ["2045", "Sunethra", "Dias", "85,000.00"],
+    ),
+    (
+        "\n| Emp No | Name | Net Pay |\n|---|---|---|\n| 2046 | Rohan Abeyratne | 41,250.75 |\n",
+        ["2046", "Rohan", "Abeyratne", "41,250.75"],
+    ),
+    (
+        "\nEmp No\nName\nBasic\n2047\nNilmini Herath\n92500\n",
+        ["2047", "Nilmini", "Herath", "92500"],
+    ),
 ]
 
 FILLER = [

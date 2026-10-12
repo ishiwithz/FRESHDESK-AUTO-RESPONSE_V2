@@ -44,6 +44,7 @@ from kb_core.masking.known import find as find_known
 from kb_core.masking.names import find as find_names
 from kb_core.masking.patterns import CATCH_ALL, COMMON
 from kb_core.masking.patterns._text import normalise
+from kb_core.masking.tables import find as find_table_cells
 from kb_core.masking.types import MaskedText, issue_masked_text
 
 type Conn = psycopg.Connection[dict[str, Any]]
@@ -418,8 +419,12 @@ class MaskSession:
         return _resolve(text, _merge_overlapping(_cut_back(text, spans)))
 
     def _pattern_spans(self, text: str, *, full: bool) -> list[Span]:
-        """Layers 2 and 5, and 3 and 4 when `full`, minus what the allow-list covers."""
+        """Layers 2 and 5, and 3 and 4 when `full`, minus what the allow-list covers.
+
+        Table cells count as layer 2, or layer 4 for the names in a "Name" column (`full` only).
+        """
         spans = [span for module in COMMON for span in module.find(text)]
+        spans += [s for s in find_table_cells(text) if full or s.layer != _NAME_LAYER]
         if full:
             spans += find_client_patterns(text, self._client_patterns)
             spans += find_names(text)

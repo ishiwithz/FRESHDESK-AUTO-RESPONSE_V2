@@ -1,6 +1,7 @@
 """Dates of birth: a birth label followed by a date, e.g. "DOB: 12/05/1990", "born on 12 May 1990".
 
 A date alone ("on 12 May 2026", "2026-10-06") is not a date of birth. The span includes the label.
+Brackets and Markdown marks may stand between them ("DOB (12/05/1990)", "DOB: **12/05/1990**").
 """
 
 import re
@@ -13,7 +14,7 @@ LAYER = 2
 VERIFIED = False
 
 _LABEL = r"\b(?:dob|d\.o\.b|date[ ]of[ ]birth|birth[ ]?date|birthday|born)\b\.?"
-_FILLER = r"(?:\s|[:=,-]|\b(?:is|was|on|the)\b){1,8}"
+_FILLER = r"(?:\s|[:=,()*_`-]|\b(?:is|was|on|the)\b){1,8}"  # brackets, Markdown marks too
 _MONTH = (
     r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?"
     r"|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?"

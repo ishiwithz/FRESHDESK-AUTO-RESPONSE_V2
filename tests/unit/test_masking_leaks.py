@@ -69,7 +69,7 @@ def test_unmask_resolves_every_placeholder_the_session_issued(
 
 
 def test_fixture_shape() -> None:
-    assert len(TICKETS) == 12 and len(set(IDS)) == 12
+    assert len(TICKETS) >= 15 and len(set(IDS)) == len(TICKETS)
     for t in TICKETS:
         assert len(t["parts"]) == 4, t["id"]
         assert len(t["known"]["people"]) >= 2, t["id"]  # the requester and an agent

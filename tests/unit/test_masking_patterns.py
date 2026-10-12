@@ -181,6 +181,16 @@ EDGE_NEAR_MISS = [
     "baud 115200 RS-232",
     "rf 100 mhz",
     "rp 200 ohms",
+    "advance 3 days",
+    "claim type 105",
+    "loan scheme 101",
+    "amount of 3 employees",
+    "paid 120 staff",
+    "Basic Salary\n1045",
+    "Windows 10k",
+    "IP 192.168.100.20",
+    "paid on 2026-10-06",
+    "payment for 2026",
 ]
 
 # The same kinds of value written the way mail clients write them: no-break and other Unicode
@@ -295,6 +305,46 @@ MORE_MUST_MASK = [
     ("EMPLOYEE_ID", "Employee 4521 and 4522"),
     ("EMPLOYEE_ID", "Emp 1001, 1003-1005 and 1007"),
     ("EMPLOYEE_ID", "Staff ID 3001 / 3002 / 3003"),
+    ("EMPLOYEE_ID", "Employee Code: 1045"),
+    ("EMPLOYEE_ID", "Emp Code 1046"),
+    ("EMPLOYEE_ID", "Staff Code 1050"),
+    ("EMPLOYEE_ID", "Service No 1051"),
+    ("EMPLOYEE_ID", "employee code is 1052"),
+    ("EMPLOYEE_ID", "Service Number: 1053"),
+    ("EMPLOYEE_ID", "Emp Codes 1001, 1002"),
+    ("EMPLOYEE_ID", "Staff Codes: 3001 and 3002"),
+    ("EMPLOYEE_ID", "Emp No (1047)"),
+    ("AMOUNT", "Increment of 7,500"),
+    ("AMOUNT", "Arrears 12,345.67"),
+    ("AMOUNT", "amount: 85000"),
+    ("AMOUNT", "Loan deduction 4,500"),
+    ("AMOUNT", "reimbursement claim 3,200"),
+    ("AMOUNT", "commission 15000"),
+    ("AMOUNT", "gratuity 250000"),
+    ("AMOUNT", "incentive 12,000"),
+    ("AMOUNT", "contribution 6,800"),
+    ("AMOUNT", "advance 20000"),
+    ("AMOUNT", "payment 45,000"),
+    ("AMOUNT", "paid 45000"),
+    ("AMOUNT", "deductions 3,500"),
+    ("AMOUNT", "loan of 150000"),
+    ("AMOUNT", "claims 2,000"),
+    ("AMOUNT", "paid 45k"),
+    ("AMOUNT", "Salary 85K"),
+    ("AMOUNT", "bonus 1.5k"),
+    ("AMOUNT", "Salary(LKR) 85,000"),
+    ("AMOUNT", "Basic Salary: **85,000**"),
+    ("AMOUNT", "salary *85000*"),
+    ("AMOUNT", "salary `85000`"),
+    ("AMOUNT", "salary __85000__"),
+    ("AMOUNT", "gross of **100,000**"),
+    ("AMOUNT", "Total 85,000.00"),
+    ("AMOUNT", "1,25,000.00"),
+    ("AMOUNT", "1.234.567,89"),
+    ("DOB", "DOB: **12/05/1990**"),
+    ("DOB", "DOB (12/05/1990)"),
+    ("DOB", "DOB: `12/05/1990`"),
+    ("DOB", "date of birth _12/05/1990_"),
     ("NUMBER", "12345678"),
     ("NUMBER", "94771234567"),
 ]
@@ -325,8 +375,16 @@ def covered(spans: list[Span], start: int, end: int) -> bool:
     return any(s.start <= start and end <= s.end for s in spans)
 
 
+_CURRENCY_START = re.compile(
+    r"(?:Rs|Tk|Rp|Rf|LKR|BDT|BND|PHP|IDR|MVR|USD|[A-Za-z]{0,2}\$)(?![A-Za-z])", re.IGNORECASE
+)
+
+
 def assert_masks(kind: str, value: str) -> None:
-    """The module for `kind` covers `value` (employee numbers: exactly the digits)."""
+    """The module for `kind` covers `value`.
+
+    Employee numbers: exactly the digits. Amounts: every digit, but never a pay word in front.
+    """
     module = MODULES[kind]
     text = sentence(value)
     spans = module.find(text)
@@ -335,6 +393,12 @@ def assert_masks(kind: str, value: str) -> None:
     if kind == "EMPLOYEE_ID":
         digits = [m.group() for m in re.finditer(r"\d+", value)]
         assert [text[s.start : s.end] for s in spans] == digits
+    elif kind in {"AMOUNT", "DOB"}:  # every digit; closing Markdown marks may stay outside
+        digits = [start + i for i, c in enumerate(value) if c.isdigit()]
+        assert all(any(s.start <= i < s.end for s in spans) for i in digits), (value, spans)
+        pay_word = value[0].isalpha() and not _CURRENCY_START.match(value)
+        if kind == "AMOUNT" and pay_word:  # the pay word stays readable
+            assert not any(s.start <= start < s.end for s in spans), (value, spans)
     else:
         assert covered(spans, start, start + len(value)), (kind, value, spans)
 
@@ -444,12 +508,9 @@ def test_email_stops_before_closing_punctuation() -> None:
     assert [text[s.start : s.end] for s in spans] == ["nimal@example.com"] * 2
 
 
-def test_pay_word_span_includes_the_word_but_a_currency_span_only_the_amount() -> None:
+def test_an_amount_span_holds_the_amount_and_its_currency_never_the_pay_word() -> None:
     text = "Her salary is 125000 and her allowance is Rs. 7,500/- per month."
-    assert [text[s.start : s.end] for s in money.find(text)] == [
-        "salary is 125000",
-        "Rs. 7,500/-",
-    ]
+    assert [text[s.start : s.end] for s in money.find(text)] == ["125000", "Rs. 7,500/-"]
 
 
 def test_empty_and_plain_text_have_no_spans() -> None:
@@ -509,8 +570,8 @@ def test_pay_word_with_other_words_between_masks_only_the_amount() -> None:
 
 
 def test_pay_word_reaches_five_words_not_six() -> None:
-    assert money.find("bonus paid to Nimal in April 15000") != []
-    assert money.find("bonus paid to Nimal in April again 15000") == []
+    assert money.find("bonus given to Nimal in April 15000") != []
+    assert money.find("bonus given to Nimal in April again 15000") == []
 
 
 def test_a_year_alone_is_not_an_amount_but_a_grouped_number_is() -> None:
@@ -578,7 +639,7 @@ def test_a_count_or_code_after_a_pay_word_is_not_an_amount_but_an_amount_still_i
     cases = {
         "Salary page gives error 404 for 125,000 staff": [],
         "The salary of Nimal is 125,000 and the pay slip 12345 failed": ["125,000"],
-        "Pay slips emailed to 120 staff, bonus was 15000": ["bonus was 15000"],
+        "Pay slips emailed to 120 staff, bonus was 15000": ["15000"],
     }
     for text, expected in cases.items():
         assert [text[s.start : s.end] for s in money.find(text)] == expected, text
@@ -622,12 +683,12 @@ def test_a_second_amount_after_a_pay_word_amount_is_masked_too() -> None:
     cases = {
         "My salary slip shows 85,000.00 but should be 90,000.00": ["85,000.00", "90,000.00"],
         "salary is 85,000 but should be 90,000 and then 95,000.50": [
-            "salary is 85,000",
+            "85,000",
             "90,000",
             "95,000.50",
         ],
-        "salary is 85,000. Total 1,234,567 items": ["salary is 85,000"],
-        "salary 85,000 and 12345 tickets": ["salary 85,000"],
+        "salary is 85,000. Total 1,234,567 items": ["85,000"],
+        "salary 85,000 and 12345 tickets": ["85,000"],
     }
     for text, expected in cases.items():
         assert [text[s.start : s.end] for s in money.find(text)] == expected, text
@@ -778,3 +839,42 @@ def test_a_phone_after_a_zero_led_day_or_month_is_found_whole(text: str, number:
 )
 def test_a_roster_line_after_a_date_is_not_a_phone(text: str) -> None:
     assert phone.find(text) == []
+
+
+# Payroll phrasings (final review I6): only the amount is replaced, more pay words, "45k", the
+# second amount of "from X to Y", Markdown and brackets between the pay word and the value.
+
+
+@pytest.mark.parametrize(
+    ("text", "amounts"),
+    [
+        ("Basic 85,000 + Fixed Allowance 15,000 = 100,000", ["85,000", "15,000", "100,000"]),
+        ("Gross 1,25,000 and Net Pay 1,10,000", ["1,25,000", "1,10,000"]),
+        ("My salary was reduced from 85000 to 80000.", ["85000", "80000"]),
+        ("basic increased from Rs 85,000 to Rs 90,000", ["Rs 85,000", "Rs 90,000"]),
+        ("salary 85000 to 120 staff", ["85000"]),
+        ("He was paid 45k last month", ["45k"]),
+        ("Salary(LKR) 85,000 only", ["85,000"]),
+        ("Basic Salary: **85,000** and OT **4,500**", ["85,000", "4,500"]),
+        ("Total 85,000.00 for March", ["85,000.00"]),
+        ("balance 1.234.567,89 left", ["1.234.567,89"]),
+    ],
+)
+def test_payroll_phrasings_mask_only_the_amounts(text: str, amounts: list[str]) -> None:
+    assert [text[s.start : s.end] for s in money.find(text)] == amounts
+
+
+@pytest.mark.parametrize(
+    ("text", "amounts"),
+    [
+        ("Basic Salary\n1045", []),  # a table header over an employee number
+        ("Emp No\nName\nBasic Salary\n1045\nKasun", []),
+        ("Salary: 125000\nEmployee No: 4521", ["125000"]),
+        ("Salary:\n85,000", ["85,000"]),  # a label with a colon, its value on the next line
+        ("Basic Salary:\r\n85,000", ["85,000"]),
+    ],
+)
+def test_a_pay_word_never_reaches_over_a_line_break_except_after_a_colon(
+    text: str, amounts: list[str]
+) -> None:
+    assert [text[s.start : s.end] for s in money.find(text)] == amounts

@@ -1,5 +1,9 @@
 """Money: an amount with a currency, or a number next to a pay word.
 
+Only the amount is replaced, with its currency when one is written next to it ("Rs 85,000"); the
+pay word stays readable ("Basic <AMOUNT_1> + Fixed Allowance <AMOUNT_2>"), because telling basic,
+allowance, gross and net pay apart is the point of most payroll questions.
+
 * Currency symbol (Rs, Tk, Rp, Rf, the peso sign, $ alone or after up to two letters as in US$
   A$ S$ B$) then ANY number: "Rs 50", "$5", "US$ 1,200", "Rs. 85,000/-". Rs and Tk match in any
   case ("RS 232", "TK 421"); Rf and Rp only as written, so "rf 100 mhz" is text.
@@ -10,17 +14,24 @@
   least three digits, so "PHP 8.1" is not money. A code after the number also counts ("125,000 LKR";
   not PHP, as in "100 PHP files"); so do Tk and Rs after it ("5000 Tk", "85,000 Rs."), unless a
   serial-port style "-232" follows Rs ("115200 RS-232").
-* Pay word (salary, basic, allowance, net pay, gross, bonus, pay, wage(s), OT/overtime amount) then
-  an amount of three or more digits or with thousands separators. When only filler words
-  (is, of, was ...) sit between them the span includes the pay word ("salary is 125000"); when up to
-  five other words sit between them ("The salary of Nimal is 125,000") only the amount is spanned,
-  so the name is left to the name layer.
+* Pay word (salary, basic, allowance, net pay, gross, bonus, pay, paid, payment, wage(s), amount,
+  increment, arrears, deduction(s), loan, advance, reimbursement, claim, incentive, commission,
+  gratuity, contribution, OT/overtime amount) then an amount of three or more digits, with
+  thousands separators, or in thousands ("45k", "85K"). Spaces, tabs, ":", "=", "-", brackets,
+  Markdown marks ("**", "_", "`"), a bracketed currency ("Salary(LKR) 85,000") and filler words
+  (is, of, was ...) may sit between them; up to five other words may too ("The salary of Nimal is
+  125,000"). The pay word never reaches over a line break, except right after a colon
+  ("Basic Salary:" with the value on the next line): a table header ("Basic Salary" over "1045")
+  is not a label for the number below it.
 * Code words between the pay word ("pay element 1001", "salary error 404", "pay slip 12345",
   "salary ticket 12345") stop the match for a bare digit run, but not for an amount written with
   thousands separators or decimals ("Salary slip shows 85,000"). A count word after the number
   ("pay slips for 120 staff", "250 rows") stops it too.
 * After a pay-word amount, a further grouped or decimal amount within five words is masked as well
-  ("My salary slip shows 85,000.00 but should be 90,000.00").
+  ("My salary slip shows 85,000.00 but should be 90,000.00"), and so is any amount after "to"
+  ("reduced from 85000 to 80000").
+* A grouped number with exactly two decimals ("85,000.00", "1,25,000.00", "1.234.567,89") is an
+  amount anywhere.
 
 A year alone (1900 to 2099, no separators) is not an amount, but it may sit between the pay word
 and the amount ("salary for March 2026 is 85,000"). A pay-word amount followed by a unit (days,
@@ -45,6 +56,7 @@ _DECIMALS = r"(?:[.,]\d{1,2})?"  # .50  ,50
 _NUMBER = rf"(?:{_GROUPED}|\d{{3,}}){_DECIMALS}"  # grouped, or 3+ digits: 900  125000
 _ANY_NUMBER = rf"(?:{_GROUPED}|\d+){_DECIMALS}"  # after a currency symbol: 5  50
 _FORMATTED = rf"(?:{_GROUPED}{_DECIMALS}|\d{{3,}}[.,]\d{{1,2}})"  # 85,000  85,000.00  85000.00
+_THOUSANDS = r"\d{1,3}(?:[.,]\d{1,2})?[ ]?[kK](?!\w)"  # 45k  85K  1.5k
 _NOT_A_YEAR = r"(?!(?:19|20)\d{2}(?!\d|[.,]\d))"
 _UNIT = (  # a count of things is plural: "125000 Employee No" is an amount and a label
     r"(?:%|(?:days?|hours?|hrs?|weeks?|months?|years?|minutes?|mins?|leaves"
@@ -57,7 +69,9 @@ _SUFFIX = r"(?:/[-=])?"  # "Rs. 85,000/-"  "Rs. 85,000/="
 _CURRENCY_PREFIX = rf"(?:(?:{_SYMBOL}|{_CODE})\s{{0,2}})?"
 
 _PAY_WORD = (
-    r"\b(?:salary|basic|allowances?|net[ ]pay|gross|bonus|pay|wages?|(?:ot|overtime)[ ]amount)\b"
+    r"\b(?:salar(?:y|ies)|basic|allowances?|net[ ]pay|gross|bonus(?:es)?|pay|paid|payments?"
+    r"|wages?|amounts?|increments?|arrears|deductions?|loans?|advances?|reimbursements?|claims?"
+    r"|incentives?|commissions?|gratuity|contributions?|(?:ot|overtime)[ ]amount)\b"
 )
 
 
@@ -72,26 +86,34 @@ _CODE_WORD = (  # "pay element 1001", "salary error 404", "pay slip 12345": a co
     r"|slips?|cycles?|components?|heads?|batch(?:es)?|schemes?|structures?|plans?|calendars?)"
 )
 _ANY_WORD = r"(?:[^\W\d_]+(?:['\u2019][^\W\d_]+)?|(?:19|20)\d{2}(?!\d))"  # a word, or a year
-_GAP = r"(?:[ :=,-]{1,3}" + _ANY_WORD + r"){0,5}?[ :=,-]{1,3}"  # up to five words, then a separator
-_GAP_NO_CODE_WORD = (
-    rf"(?:[ :=,-]{{1,3}}(?!{_CODE_WORD}\b){_ANY_WORD}){{0,5}}?[ :=,-]{{1,3}}"  # same, no code word
+_SEP = r"[ \t:=,()*_`-]{1,3}"  # what may stand between words: never a line break
+_GAP = rf"(?:{_SEP}{_ANY_WORD}){{0,5}}?{_SEP}"  # up to five words, then a separator
+_GAP_NO_CODE_WORD = rf"(?:{_SEP}(?!{_CODE_WORD}\b){_ANY_WORD}){{0,5}}?{_SEP}"  # no code word
+# What may stand between a pay word and its amount: blanks, punctuation, a bracketed currency,
+# filler words, and one line break right after a colon ("Basic Salary:" over "85,000").
+_NEAR_FILL = (
+    rf"(?:\((?:{_CODE}|{_SYMBOL})\)|[ \t]|[:=()*_`-]|(?<=:)[ \t]*\r?\n"
+    r"|\b(?:is|of|was|to|at|about|around|salary|pay)\b)"
 )
-_PAY_NEAR = (
-    rf"(?P<near>{_PAY_WORD}(?:\s|[:=-]|\b(?:is|of|was|to|at|about|around|salary|pay)\b){{1,8}}"
-    rf"{_pay_amount(_NUMBER)})"
-)
-_FAR_AMOUNT = rf"{_CURRENCY_PREFIX}{_pay_amount(_NUMBER)}"
+_PAY_AMOUNT = rf"{_CURRENCY_PREFIX}(?:{_THOUSANDS}|{_pay_amount(_NUMBER)})"
+_PAY_NEAR = rf"{_PAY_WORD}{_NEAR_FILL}{{1,8}}(?P<near>{_PAY_AMOUNT})"
 _FORMATTED_AMOUNT = rf"{_CURRENCY_PREFIX}{_pay_amount(_FORMATTED)}"
-_PAY_FAR = rf"{_PAY_WORD}{_GAP_NO_CODE_WORD}(?P<far>{_FAR_AMOUNT})"
+_PAY_FAR = rf"{_PAY_WORD}{_GAP_NO_CODE_WORD}(?P<far>{_PAY_AMOUNT})"
 _PAY_FAR_FORMATTED = rf"{_PAY_WORD}{_GAP}(?P<formatted>{_FORMATTED_AMOUNT})"
 _NEXT_AMOUNT = re.compile(rf"{_GAP}(?P<next>{_FORMATTED_AMOUNT})", re.IGNORECASE)
+_TO_AMOUNT = re.compile(rf"[ \t]+to[ \t]+(?P<next>{_PAY_AMOUNT})", re.IGNORECASE)
 _CURRENCY_FIRST = (
     rf"(?<![\w$₱])(?:{_SYMBOL}\s{{0,2}}{_ANY_NUMBER}|{_CODE}\s{{0,2}}{_NUMBER}){_SUFFIX}"
 )
 # "125,000 LKR", "5000 Tk", "85,000 Rs." (only Rs keeps its dot); not "115200 RS-232"
 _CURRENCY_LAST = rf"(?<!\d){_NUMBER}\s?(?:(?:LKR|BDT|BND|IDR|MVR|USD|Tk)\b|Rs\b(?!-?\d)\.?)"
+# "85,000.00", "1,25,000.00", "1.234.567,89": money wherever it stands (not an IP address)
+_TWO_DECIMALS = (
+    r"(?<![\w.,])(?:(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})\.\d{2}"
+    r"|\d{1,3}(?:\.\d{3})+,\d{2})(?![\d]|[.,]\d)"
+)
 _AMOUNT = re.compile(
-    f"{_PAY_NEAR}|{_PAY_FAR}|{_PAY_FAR_FORMATTED}|{_CURRENCY_FIRST}|{_CURRENCY_LAST}",
+    f"{_PAY_NEAR}|{_PAY_FAR}|{_PAY_FAR_FORMATTED}|{_CURRENCY_FIRST}|{_CURRENCY_LAST}|{_TWO_DECIMALS}",
     re.IGNORECASE,
 )
 
@@ -114,7 +136,9 @@ def find(text: str) -> list[Span]:
         )
         if m.lastgroup is None and trailing:  # "5000 Tk": the code may begin the next amount
             pos = trailing.start()
-        while m.lastgroup and (more := _NEXT_AMOUNT.match(norm, pos)):
+        while m.lastgroup and (
+            more := _NEXT_AMOUNT.match(norm, pos) or _TO_AMOUNT.match(norm, pos)
+        ):
             spans.append(Span(*more.span("next"), KIND, LAYER))
             pos = more.end()
     return spans
