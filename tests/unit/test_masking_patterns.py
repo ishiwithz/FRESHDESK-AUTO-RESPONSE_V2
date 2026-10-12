@@ -891,3 +891,22 @@ def test_a_pay_word_never_reaches_over_a_line_break_except_after_a_colon(
     text: str, amounts: list[str]
 ) -> None:
     assert [text[s.start : s.end] for s in money.find(text)] == amounts
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "85,000 Rs-0112 345 678",
+        "for 85,000 Rs-125,000 LKR",
+        "85,000 Rs\u20132026-10-06 077-123 4567",
+        "1,25,000.50 Rs-5000 Tk",
+    ],
+)
+def test_a_grouped_amount_before_rs_and_a_hyphen_is_still_money(text: str) -> None:
+    value = text.split(" Rs")[0].split()[-1]
+    start = text.index(value)
+    assert covered(money.find(text), start, start + len(value)), text
+
+
+def test_a_serial_port_after_a_bare_number_is_still_not_money() -> None:
+    assert money.find("baud 115200 RS-232 and 9600 RS-485") == []

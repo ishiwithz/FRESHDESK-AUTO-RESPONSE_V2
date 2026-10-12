@@ -206,3 +206,10 @@ def test_the_leak_check_finds_the_numbers_of_a_table_in_a_draft(table_masker: Pi
     s = table_masker.session()
     leaks = s.find_leaks("| Emp No | Basic |\n|---|---|\n| 1001 | 50,000 |")
     assert sorted(leak.kind for leak in leaks) == ["AMOUNT", "EMPLOYEE_ID"]
+
+
+def test_a_short_last_row_does_not_swallow_the_next_table() -> None:
+    one = "Emp No\nName\nBasic\n2047\nNilmini Herath\n92500\nRs 85,000\n"
+    text = one + "\n" + one
+    found = [(kind, value) for kind, value in cells(text) if value in ("2047", "92500")]
+    assert found == [("EMPLOYEE_ID", "2047"), ("AMOUNT", "92500")] * 2

@@ -105,8 +105,12 @@ _TO_AMOUNT = re.compile(rf"[ \t]+to[ \t]+(?P<next>{_PAY_AMOUNT})", re.IGNORECASE
 _CURRENCY_FIRST = (
     rf"(?<![\w$₱])(?:{_SYMBOL}\s{{0,2}}{_ANY_NUMBER}|{_CODE}\s{{0,2}}{_NUMBER}){_SUFFIX}"
 )
-# "125,000 LKR", "5000 Tk", "85,000 Rs." (only Rs keeps its dot); not "115200 RS-232"
-_CURRENCY_LAST = rf"(?<!\d){_NUMBER}\s?(?:(?:LKR|BDT|BND|IDR|MVR|USD|Tk)\b|Rs\b(?!-?\d)\.?)"
+# "125,000 LKR", "5000 Tk", "85,000 Rs." (only Rs keeps its dot); not "115200 RS-232", but a
+# grouped amount stays money whatever follows Rs ("85,000 Rs-0112 345 678")
+_CURRENCY_LAST = (
+    rf"(?<!\d)(?:{_NUMBER}\s?(?:(?:LKR|BDT|BND|IDR|MVR|USD|Tk)\b|Rs\b(?!-?\d)\.?)"
+    rf"|{_GROUPED}{_DECIMALS}\s?Rs\b\.?)"
+)
 # "85,000.00", "1,25,000.00", "1.234.567,89": money wherever it stands (not an IP address)
 _TWO_DECIMALS = (
     r"(?<![\w.,])(?:(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})\.\d{2}"

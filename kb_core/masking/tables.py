@@ -345,9 +345,9 @@ def _stacked(text: str, lines: list[tuple[int, int]]) -> list[Span]:
         layout = _best_layout(cells, top, i)
         if layout is None:
             continue
-        first, columns, rows = layout
+        first, columns, used = layout
         width = len(columns)
-        values = cells[first : first + rows * width]
+        values = cells[first : first + used]
         for k, cell in enumerate(values):
             if (span := _span(cell, columns[k % width])) is not None:
                 spans.append(span)
@@ -358,7 +358,7 @@ def _stacked(text: str, lines: list[tuple[int, int]]) -> list[Span]:
 def _best_layout(
     cells: list[_Cell], top: int, bottom: int
 ) -> tuple[int, list[_Column], int] | None:
-    """(first value line, columns, rows) of the header block in [top, bottom) that fits best.
+    """(first value line, columns, value lines) of the header block in [top, bottom) that fits best.
 
     The values may start inside the block (a name in the first column looks like a header), so
     every split is tried; the one with the most typed columns, then the most rows, wins.
@@ -375,8 +375,9 @@ def _best_layout(
             if typed < 2 or len(values) < len(columns):
                 continue
             rows = _valid_rows(values, columns)
+            used = min(rows * len(columns), len(values))  # a short last row ends the table
             if rows and (best is None or (typed, rows, len(columns)) > best[0]):
-                best = ((typed, rows, len(columns)), end, columns, rows)
+                best = ((typed, rows, len(columns)), end, columns, used)
     return None if best is None else best[1:]
 
 
