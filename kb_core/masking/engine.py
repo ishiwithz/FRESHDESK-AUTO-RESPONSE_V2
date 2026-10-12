@@ -25,10 +25,10 @@ type Kind = Literal[
     "NUMBER",
 ]
 
-_KINDS: tuple[Kind, ...] = get_args(Kind.__value__)
+KINDS: tuple[Kind, ...] = get_args(Kind.__value__)
 
 # Numbers are capped at 6 digits so a hostile "<PERSON_9999...>" is never read as a placeholder.
-PLACEHOLDER_RE = re.compile(rf"<(?P<kind>{'|'.join(_KINDS)})_(?P<n>\d{{1,6}})>")
+PLACEHOLDER_RE = re.compile(rf"<(?P<kind>{'|'.join(KINDS)})_(?P<n>\d{{1,6}})>")
 
 _WORD = re.compile(r"\w+")
 _NOT_DIGIT = re.compile(r"\D")

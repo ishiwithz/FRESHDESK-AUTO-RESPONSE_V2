@@ -37,8 +37,14 @@ from kb_core.config import Settings, get_settings
 from kb_core.masking.allowlist import Allowlist, file_terms, guide_terms
 from kb_core.masking.client_patterns import find as find_client_patterns
 from kb_core.masking.client_patterns import load as load_client_patterns
-from kb_core.masking.engine import PLACEHOLDER_RE, Kind, Numbering, Span
-from kb_core.masking.known import KnownValues, WordRules, names_of, person_names
+from kb_core.masking.engine import KINDS, PLACEHOLDER_RE, Kind, Numbering, Span
+from kb_core.masking.known import (
+    KnownValues,
+    WordRules,
+    names_of,
+    person_names,
+    single_word,
+)
 from kb_core.masking.known import find as find_known
 from kb_core.masking.names import find as find_names
 from kb_core.masking.names import is_english_word, is_unknown_word, not_name_words
@@ -58,6 +64,32 @@ _NAME_LAYER = 4
 _FUNCTION_WORDS = frozenset({"my", "the", "a", "an", "our", "your", "his", "her", "their"})
 _WORD_TOKEN = re.compile(r"\w+")
 _NAME_WORD = re.compile(r"[^\W\d_]{2,}")
+_NOT_DIGIT = re.compile(r"\D")
+_CENTS = re.compile(r"[.,]\d{1,2}(?!\d)")
+_NOT_ALNUM = re.compile(r"[\W_]")
+_MARKDOWN_MARKS = str.maketrans({"*": " ", "`": " "})
+_KIND_NAMES = "|".join(KINDS)
+# Anything a model may have made of a placeholder: other case or separators, other brackets,
+# escaped, HTML entities, or a bare KIND_N.
+_PLACEHOLDER_LIKE = re.compile(
+    rf"(?:&lt;|\\?[<\[])\s*(?:{_KIND_NAMES})[\s_-]*\d+\s*(?:\\?[>\]]|&gt;)"
+    rf"|(?<![\w<\[])(?:{_KIND_NAMES})_\d+(?![\w>\]])",
+    re.IGNORECASE,
+)
+
+
+def _echo_key(kind: Kind, value: str) -> str:
+    """What makes two writings of a value the same value: digits for numbers and dates, the
+    last 9 digits of a phone, the whole units of an amount, letters and digits of an ID."""
+    if kind == "PHONE":
+        return _NOT_DIGIT.sub("", value)[-9:]
+    if kind == "AMOUNT":
+        return _NOT_DIGIT.sub("", _CENTS.sub("", value))
+    if kind in ("EMPLOYEE_ID", "NUMBER", "DOB"):
+        return _NOT_DIGIT.sub("", value)
+    if kind == "NATIONAL_ID":
+        return _NOT_ALNUM.sub("", value).casefold()
+    return _key(value)
 
 
 def _key(value: str) -> str:
@@ -290,12 +322,16 @@ class Leak:
 
     `layer` is the masking layer that detects it (1 known value, 2 common pattern, 3 client
     pattern, 4 name, 5 long number); for a value the session replaced earlier, the strongest
-    layer that replaced it.
+    layer that replaced it. `echo` is True when the value is one this session replaced (an
+    amount by its digits, a phone by its last 9 digits, a name also by any of its words): a
+    certain leak. A new pattern or name hit with `echo` False is usually an example value the
+    model made up ("e.g. **LKR 100,000**").
     """
 
     kind: Kind
     value: str = field(repr=False)
     layer: int = field(repr=False)
+    echo: bool = field(default=False, repr=False)
 
 
 class MaskSession:
@@ -318,6 +354,8 @@ class MaskSession:
         self._masked_forms: dict[tuple[Kind, str], tuple[str, int]] = {}
         self._literals: dict[str, re.Pattern[str]] = {}
         self._learned: list[str] = []  # multi-word names layer 4 found in this session
+        self._echoes: set[tuple[Kind, str]] = set()  # (kind, echo key) of every replaced form
+        self._replaced_names: list[frozenset[str]] = []  # words of every replaced person
 
     @property
     def mapping(self) -> Mapping[str, str]:
@@ -347,34 +385,59 @@ class MaskSession:
         return issue_masked_text(_replace(text, spans, placeholders))
 
     def unmask(self, text: str) -> str:
-        """Put the originals back for the placeholders of this session; others stay as they are."""
+        """Put the originals back for the placeholders of this session; others stay as they are.
+
+        Exact: only `<KIND_N>` as issued is replaced; anything that looks like a changed or an
+        invented placeholder is left as it is (check `stray_placeholders` first). Callers unmask
+        before converting Markdown to HTML, and HTML-escape the values they put back (a bare
+        `<PERSON_1>` is an unknown tag to a Markdown renderer).
+        """
         mapping = self._numbering.mapping
         return PLACEHOLDER_RE.sub(lambda m: mapping.get(m.group(), m.group()), text)
+
+    def stray_placeholders(self, text: str) -> list[str]:
+        """Placeholder look-alikes in a model's output that this session never issued, in order.
+
+        Changed ones (`<Person_3>`, `<PERSON 3>`, `[PERSON_3]`, `PERSON_3`, `\\<PERSON_3\\>`,
+        `&lt;PERSON_3&gt;`) and invented ones (`<PERSON_9>` when there is no ninth person):
+        `unmask` would leave them in the text, so a draft holding any should be rewritten.
+        """
+        issued = self._numbering.mapping
+        found = (m.group() for m in _PLACEHOLDER_LIKE.finditer(text))
+        return list(dict.fromkeys(value for value in found if value not in issued))
 
     def find_leaks(self, text: str) -> list[Leak]:
         """Personal data in `text`, a model's output, before it is unmasked.
 
-        Reports every value this session replaced that appears in the text (found directly,
-        ignoring case, so a value next to a placeholder cannot hide), and every span layers 1, 2
-        and 5 would mask outside the placeholders; what the allow-list lets masking leave alone
-        is left alone here too. De-duplicated by kind and value, keeping the strongest layer.
-        Everything is reported; a caller that wants to be less strict may treat leaks of layer 4
-        only (names found by the model or the salutation rule, which can be wrong) as warnings,
-        and the rest as certain.
+        Reports every value this session replaced that appears in the text (found directly, so
+        a value next to a placeholder cannot hide; a one-word name by the masking case rule,
+        anything else ignoring case), and every span layers 1, 2 and 5 and the names learned in
+        this session would mask outside the placeholders; what the allow-list lets masking
+        leave alone is left alone here too, and `*` and backticks do not hide a value.
+        De-duplicated by kind and value, keeping the strongest layer.
+
+        Gate (decision 67): block on a leak with `echo` True or of layer 1, which are certain;
+        warn on the rest, new pattern or name hits, which are usually example values the model
+        made up.
         """
         found: dict[tuple[Kind, str], Leak] = {}
 
-        def add(kind: Kind, value: str, layer: int) -> None:
+        def add(kind: Kind, value: str, layer: int, echo: bool) -> None:
             old = found.get((kind, _key(value)))
-            if old is None or layer < old.layer:
-                found[(kind, _key(value))] = Leak(kind, value, layer)
+            if old is None:
+                found[(kind, _key(value))] = Leak(kind, value, layer, echo)
+            else:
+                found[(kind, _key(value))] = Leak(
+                    kind, old.value, min(old.layer, layer), old.echo or echo
+                )
 
         for (kind, _), (form, layer) in self._masked_forms.items():
-            for match in self._literal(form).finditer(text):
-                if not self._allow_listed(text, Span(match.start(), match.end(), kind, layer)):
-                    add(kind, match.group(), layer)
+            for start, end in self._form_matches(kind, form, text):
+                if not self._allow_listed(text, Span(start, end, kind, layer)):
+                    add(kind, text[start:end], layer, True)
         for span in self._spans(text, full=False):
-            add(span.kind, text[span.start : span.end], span.layer)
+            value = text[span.start : span.end]
+            add(span.kind, value, span.layer, self._is_echo(span.kind, value))
         if found:
             kinds = dict(Counter(leak.kind for leak in found.values()))
             log.warning(
@@ -435,12 +498,27 @@ class MaskSession:
             self._masked_forms[key] = (form, layer)
         elif layer < old[1]:
             self._masked_forms[key] = (old[0], layer)
+        self._echoes.add((kind, _echo_key(kind, form)))
+        if kind == "PERSON" and (words := _name_words(form)):
+            self._replaced_names.append(words)
 
-    def _literal(self, form: str) -> re.Pattern[str]:
+    def _is_echo(self, kind: Kind, value: str) -> bool:
+        """Whether a value is one this session replaced (a name also by any of its words)."""
+        if (kind, _echo_key(kind, value)) in self._echoes:
+            return True
+        words = _name_words(value) if kind == "PERSON" else frozenset()
+        return bool(words) and any(words <= replaced for replaced in self._replaced_names)
+
+    def _form_matches(self, kind: Kind, form: str, text: str) -> list[tuple[int, int]]:
+        """Where a replaced form stands in `text`, by the rule masking used for it."""
         pattern = self._literals.get(form)
+        one_word_name = kind in _NAME_KINDS and len(form.split()) == 1
         if pattern is None:
-            pattern = self._literals[form] = _literal(form)
-        return pattern
+            pattern = single_word(form, _WORD_RULES) if one_word_name else _literal(form)
+            self._literals[form] = pattern
+        # A replaced everyday word ("May") is flagged wherever it is capitalised, greeting or
+        # not: the leak check errs on the side of blocking.
+        return [m.span() for m in pattern.finditer(text)]
 
     def _known_spans(self, text: str) -> list[Span]:
         if self._known is None:
@@ -487,12 +565,13 @@ class MaskSession:
 
         Table cells count as layer 2, or layer 4 for the names in a "Name" column (`full` only).
         """
-        spans = [span for module in COMMON for span in module.find(text)]
-        spans += [s for s in find_table_cells(text) if full or s.layer != _NAME_LAYER]
+        folded = text.translate(_MARKDOWN_MARKS)  # "**85,000**": same length, same offsets
+        spans = [span for module in COMMON for span in module.find(folded)]
+        spans += [s for s in find_table_cells(folded) if full or s.layer != _NAME_LAYER]
         if full:
             spans += find_client_patterns(text, self._client_patterns)
             spans += find_names(text)
-        spans += CATCH_ALL.find(text)
+        spans += CATCH_ALL.find(folded)
         return [part for span in spans for part in self._left_to_mask(text, span)]
 
     def _left_to_mask(self, text: str, span: Span) -> list[Span]:

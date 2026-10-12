@@ -808,3 +808,82 @@ def test_labels_stay_and_their_values_are_masked(masker: PiiMasker) -> None:
 def test_an_all_caps_name_after_a_label_is_masked(masker: PiiMasker) -> None:
     out = masker.mask("EMPLOYEE: TISSA KARUNARATNE\nDOB: 12/05/1990").text
     assert out == "EMPLOYEE: <PERSON_1>\n<DOB_1>"
+
+
+# the leak check for the reply assistant (final review I8, rulings R-b)
+
+
+def _leaks(leaks: list[Leak]) -> set[tuple[str, str, int, bool]]:
+    return {(leak.kind, leak.value, leak.layer, leak.echo) for leak in leaks}
+
+
+def test_a_leak_says_whether_it_echoes_a_value_of_the_ticket(masker: PiiMasker) -> None:
+    s = masker.session(KnownValues(people=("Nimal Perera", "Kavindu Ranasinghe")))
+    s.mask("Nimal Perera's basic salary is 85,000.00 and his Emp No is 1045.")
+    draft = (
+        "Hi <PERSON_1>, if the **Basic Salary** is **LKR 100,000** the deduction is "
+        "**LKR 6,666.67** (e.g. **Emp No 1001**). Your basic of Rs 85,000 stays; ask Kavindu."
+    )
+    leaks = _leaks(s.find_leaks(draft))
+    assert ("AMOUNT", "Rs 85,000", 2, True) in leaks  # the ticket's own amount, written anew
+    assert {(k, e) for k, _, _, e in leaks} == {
+        ("AMOUNT", True),
+        ("AMOUNT", False),
+        ("EMPLOYEE_ID", False),
+        ("PERSON", False),  # an agent's name: layer 1, never in the ticket
+    }
+    assert ("PERSON", "Kavindu", 1, False) in leaks
+
+
+def test_a_word_of_a_name_the_session_replaced_is_an_echo(masker: PiiMasker) -> None:
+    s = masker.session()
+    s.mask("Leave of Pradeep Kumarasinghe is not approved.")
+    assert {(leak.kind, leak.echo) for leak in s.find_leaks("Hi Pradeep, sorry")} == {
+        ("PERSON", True)
+    }
+
+
+def test_the_leak_check_uses_the_masking_case_rule_for_one_word_names(
+    masker: PiiMasker,
+) -> None:
+    s = masker.session(KnownValues(people=("Rhea May Ocampo", "Kavindu Ranasinghe")))
+    s.mask("Hi May, Mark the leave as approved.")
+    assert s.find_leaks("You may need to mark the attendance.") == []
+    assert {(leak.kind, leak.echo) for leak in s.find_leaks("Hi May, thanks")} == {("PERSON", True)}
+    # A replaced word is flagged wherever it is capitalised: the check errs on blocking.
+    assert [leak.kind for leak in s.find_leaks("The salary for May is wrong.")] == ["PERSON"]
+
+
+@pytest.mark.parametrize(
+    ("text", "gone"),
+    [
+        ("Total Rs**85,000** today", "85,000"),
+        ("Total USD`1,200` today", "1,200"),
+        ("gross of **100,000**", "100,000"),
+    ],
+)
+def test_markdown_marks_never_hide_a_value(masker: PiiMasker, text: str, gone: str) -> None:
+    s = masker.session()
+    assert gone not in s.mask(text).text
+    assert [leak.kind for leak in s.find_leaks(text)] == ["AMOUNT"]
+
+
+def test_stray_placeholders_are_reported(masker: PiiMasker) -> None:
+    s = masker.session()
+    s.mask("Nimal Perera wrote from np@example.com")
+    text = (
+        "<PERSON_1> <EMAIL_1> <Person_1> <person_1> <PERSON 1> [PERSON_1] PERSON_1 "
+        "\\<PERSON_1\\> &lt;PERSON_1&gt; <PERSON_9> <EMAIL_4> <PERSON_9> person 1 day"
+    )
+    assert s.stray_placeholders(text) == [
+        "<Person_1>",
+        "<person_1>",
+        "<PERSON 1>",
+        "[PERSON_1]",
+        "PERSON_1",
+        "\\<PERSON_1\\>",
+        "&lt;PERSON_1&gt;",
+        "<PERSON_9>",
+        "<EMAIL_4>",
+    ]
+    assert s.stray_placeholders("Hi <PERSON_1>, we wrote to <EMAIL_1>.") == []
