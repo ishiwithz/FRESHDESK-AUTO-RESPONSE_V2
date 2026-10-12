@@ -191,6 +191,11 @@ EDGE_NEAR_MISS = [
     "IP 192.168.100.20",
     "paid on 2026-10-06",
     "payment for 2026",
+    "Tel: 1234",
+    "phone 3 times",
+    "Mobile app 2.0.1",
+    "Phone 2026-10-06",
+    "Phone call at 14:30",
 ]
 
 # The same kinds of value written the way mail clients write them: no-break and other Unicode
@@ -305,6 +310,13 @@ MORE_MUST_MASK = [
     ("EMPLOYEE_ID", "Employee 4521 and 4522"),
     ("EMPLOYEE_ID", "Emp 1001, 1003-1005 and 1007"),
     ("EMPLOYEE_ID", "Staff ID 3001 / 3002 / 3003"),
+    ("PHONE", "Tel: 712 3456"),
+    ("PHONE", "Mobile 7771234"),
+    ("PHONE", "call me on 7123456"),
+    ("PHONE", "Contact No: 777 1234"),
+    ("PHONE", "Mob. 712-3456"),
+    ("PHONE", "Phone number: 7123456"),
+    ("PHONE", "Telephone (01) 234 567"),
     ("EMPLOYEE_ID", "Employee Code: 1045"),
     ("EMPLOYEE_ID", "Emp Code 1046"),
     ("EMPLOYEE_ID", "Staff Code 1050"),
@@ -393,7 +405,8 @@ def assert_masks(kind: str, value: str) -> None:
     if kind == "EMPLOYEE_ID":
         digits = [m.group() for m in re.finditer(r"\d+", value)]
         assert [text[s.start : s.end] for s in spans] == digits
-    elif kind in {"AMOUNT", "DOB"}:  # every digit; closing Markdown marks may stay outside
+    elif kind in {"AMOUNT", "DOB"} or (kind == "PHONE" and value[0].isalpha()):
+        # every digit; closing Markdown marks and a phone label may stay outside
         digits = [start + i for i, c in enumerate(value) if c.isdigit()]
         assert all(any(s.start <= i < s.end for s in spans) for i in digits), (value, spans)
         pay_word = value[0].isalpha() and not _CURRENCY_START.match(value)

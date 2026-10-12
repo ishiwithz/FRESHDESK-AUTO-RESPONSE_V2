@@ -46,6 +46,7 @@ from kb_core.masking.known import (
     single_word,
 )
 from kb_core.masking.known import find as find_known
+from kb_core.masking.markup import to_plain
 from kb_core.masking.names import find as find_names
 from kb_core.masking.names import is_english_word, is_unknown_word, not_name_words
 from kb_core.masking.patterns import CATCH_ALL, COMMON
@@ -367,8 +368,10 @@ class MaskSession:
 
         A multi-word name found by layer 4 is remembered for the session: its words are then
         masked on their own too ("Pradeep" after "Pradeep Kumara"), in later texts and, through a
-        second pass, earlier in the same text.
+        second pass, earlier in the same text. HTML is made plain text first (`markup`), so the
+        masked text has no formatting tags or entities.
         """
+        text = to_plain(text)
         if not text.strip():
             return issue_masked_text(text)
         self._numbering.reserve(text)  # a "<PERSON_1>" already in the text keeps its meaning

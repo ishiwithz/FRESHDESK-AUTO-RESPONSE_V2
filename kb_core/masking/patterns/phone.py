@@ -14,6 +14,10 @@ more, so "12345.6789", "2.3.1" and "192.168.100.200" stay text. A date, or a dat
 a phone number. A bare run of digits without "+" or "0" is left to the 8-digit catch-all. When a
 candidate is rejected the search goes on from the character after its start, so a rejected
 "06 077" in "2026-10-06 077-123 4567" cannot hide the number behind it.
+
+After a phone label (Tel, Telephone, Phone, Mobile, Mob, Cell, WhatsApp, Contact No/Number, "call
+me on") a local number of 7 digits or more is a phone too ("Tel: 712 3456", "Mobile 7771234"):
+digit groups on the same line, up to 13 digits, unless they are a date.
 """
 
 import re
@@ -53,6 +57,44 @@ def _is_phone(candidate: str) -> bool:
     return (groups >= 3 or not plain) and not _IP_ADDRESS.fullmatch(candidate)
 
 
+_LABEL = re.compile(
+    r"\b(?:tel(?:ephone)?|phone|mobile|mob|cell|whatsapp|contact[ ]+(?:no|number)"
+    r"|call[ ]+me[ ]+on)\b(?:[ \t]|[.:#=-]|\b(?:no|number)\b){0,6}",
+    re.IGNORECASE,
+)
+_FIRST_GROUP = re.compile(r"\+?\(?\d+\)?")
+_NEXT_GROUP = re.compile(r"[ .-]{1,2}\(?\d+\)?")
+_MIN_LABELLED_DIGITS = 7
+_MAX_LABELLED_DIGITS = 13
+_DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}")
+
+
+def _digits(value: str) -> int:
+    return sum(c.isdecimal() for c in value)
+
+
+def _labelled(norm: str) -> list[Span]:
+    """Local numbers after a phone label ("Tel: 712 3456"), 7 to 13 digits."""
+    spans = []
+    for label in _LABEL.finditer(norm):
+        group = _FIRST_GROUP.match(norm, label.end())
+        if group is None:
+            continue
+        start, end, count = group.start(), group.end(), _digits(group.group())
+        while (more := _NEXT_GROUP.match(norm, end)) and count + _digits(
+            more.group()
+        ) <= _MAX_LABELLED_DIGITS:
+            end, count = more.end(), count + _digits(more.group())
+        number = norm[start:end]
+        if (
+            count >= _MIN_LABELLED_DIGITS
+            and not _DATE.fullmatch(number)
+            and not norm[end : end + 1].isdecimal()
+        ):
+            spans.append(Span(start, end, KIND, LAYER))
+    return spans
+
+
 def find(text: str) -> list[Span]:
     norm = normalise(text)
     spans = []
@@ -63,4 +105,4 @@ def find(text: str) -> list[Span]:
             pos = m.end()
         else:  # a short candidate ("06 077") must not swallow the start of the next number
             pos = m.start() + 1
-    return spans
+    return sorted({*spans, *_labelled(norm)}, key=lambda s: (s.start, s.end))
