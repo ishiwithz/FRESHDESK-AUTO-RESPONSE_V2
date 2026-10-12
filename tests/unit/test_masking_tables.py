@@ -202,6 +202,44 @@ def test_every_cell_of_a_pasted_table_is_masked(
     assert [k for k in kept if k not in out] == []
 
 
+@pytest.mark.parametrize(
+    ("text", "values", "kept"),
+    [
+        ("Basic Salary\n85,000\nAllowance\n12,500", ["85,000", "12,500"],
+         ["Basic Salary", "Allowance"]),
+        ("Salary\n125,000\n", ["125,000"], ["Salary\n"]),
+        ("Hi team,\nMy details:\nBasic Salary\n85000\nPlease correct it.", ["85000"],
+         ["Basic Salary\n"]),
+        ("Gross Salary\nRs 95,000\nNet Salary\n88000", ["95,000", "88000"],
+         ["Gross Salary\n", "Net Salary\n"]),
+        ("Emp No\n1045\nBasic Salary\n85000", ["1045", "85000"], ["Emp No\n", "Basic Salary\n"]),
+        ("Basic Salary -\n85,000", ["85,000"], ["Basic Salary -\n"]),
+        ("Basic Salary:\n\n85,000", ["85,000"], ["Basic Salary:\n"]),
+        ("The basic salary is\n85,000 per month", ["85,000"], ["The basic salary is\n"]),
+        ("Net pay for March\n85,000", ["85,000"], ["Net pay for March\n"]),
+        ("Salary was changed\nfrom 85000 to 80000", ["85000", "80000"], ["Salary was changed\n"]),
+        ("Tel\n712 3456", ["712 3456"], ["Tel\n"]),
+    ],
+)  # fmt: skip
+def test_a_value_on_the_line_under_its_label_is_masked_and_the_label_stays(
+    table_masker: PiiMasker, text: str, values: list[str], kept: list[str]
+) -> None:
+    out = table_masker.mask(text).text
+    assert [v for v in values if v in out] == []
+    assert [k for k in kept if k not in out] == []
+
+
+@pytest.mark.parametrize("text", [LINES, TAB.replace("\tNIC", "").replace("\t901234567V", "")])
+def test_in_a_pasted_table_the_header_decides_the_kind_of_a_cell(
+    table_masker: PiiMasker, text: str
+) -> None:
+    # "Basic Salary" stands right above "1045" (or ends the header row); the column says Emp No
+    s = table_masker.session()
+    s.mask(text)
+    kinds = {value: placeholder.split("_")[0] for placeholder, value in s.mapping.items()}
+    assert kinds["1045"] == "<EMPLOYEE"
+
+
 def test_the_leak_check_finds_the_numbers_of_a_table_in_a_draft(table_masker: PiiMasker) -> None:
     s = table_masker.session()
     leaks = s.find_leaks("| Emp No | Basic |\n|---|---|\n| 1001 | 50,000 |")

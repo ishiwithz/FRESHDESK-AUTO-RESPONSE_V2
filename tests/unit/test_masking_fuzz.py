@@ -77,6 +77,14 @@ PLANTED: list[tuple[str, list[str]]] = [
         "\nEmp No\nName\nBasic\n2047\nNilmini Herath\n92500\n",
         ["2047", "Nilmini", "Herath", "92500"],
     ),
+    # a value on the line under its label (final re-review NB-2), on lines of their own
+    ("\nBasic Salary\n86,500\nAllowance\n11,250\n", ["86,500", "11,250"]),
+    ("\nSalary\n93100\n", ["93100"]),
+    ("\nBasic Salary -\n\n87500\n", ["87500"]),
+    ("\nThe basic salary is\n86,750 per month\n", ["86,750"]),
+    ("\nNet pay for March\n88,400\n", ["88,400"]),
+    ("\nSalary was changed\nfrom 84000 to 82000\n", ["84000", "82000"]),
+    ("\nTel\n712 3344\n", ["712 3344"]),
 ]
 
 FILLER = [

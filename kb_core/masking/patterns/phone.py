@@ -17,7 +17,9 @@ candidate is rejected the search goes on from the character after its start, so 
 
 After a phone label (Tel, Telephone, Phone, Mobile, Mob, Cell, WhatsApp, Contact No/Number, "call
 me on") a local number of 7 digits or more is a phone too ("Tel: 712 3456", "Mobile 7771234"):
-digit groups on the same line, up to 13 digits, unless they are a date.
+digit groups on the same line, up to 13 digits, unless they are a date. Under a label alone on its
+line, the number alone on the next line counts too (one blank line may come between): "Tel" over
+"712 3456", how a two-column table pastes.
 """
 
 import re
@@ -67,17 +69,28 @@ _NEXT_GROUP = re.compile(r"[ .-]{1,2}\(?\d+\)?")
 _MIN_LABELLED_DIGITS = 7
 _MAX_LABELLED_DIGITS = 13
 _DATE = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}")
+_LINE_BREAK = re.compile(r"[ \t]*\r?\n(?:[ \t]*\r?\n)?[ \t]*")  # at most one blank line
+_LINE_END = re.compile(r"[ \t]*(?:\r?\n|$)")
 
 
 def _digits(value: str) -> int:
     return sum(c.isdecimal() for c in value)
 
 
+def _alone_on_its_line(norm: str, start: int) -> bool:
+    return not norm[norm.rfind("\n", 0, start) + 1 : start].strip()
+
+
 def _labelled(norm: str) -> list[Span]:
-    """Local numbers after a phone label ("Tel: 712 3456"), 7 to 13 digits."""
+    """Local numbers after a phone label ("Tel: 712 3456"), 7 to 13 digits; under a label alone
+    on its line, the number alone on the next line ("Tel\\n712 3456")."""
     spans = []
     for label in _LABEL.finditer(norm):
         group = _FIRST_GROUP.match(norm, label.end())
+        below = None
+        if group is None and _alone_on_its_line(norm, label.start()):
+            below = _LINE_BREAK.match(norm, label.end())
+            group = _FIRST_GROUP.match(norm, below.end()) if below else None
         if group is None:
             continue
         start, end, count = group.start(), group.end(), _digits(group.group())
@@ -90,6 +103,7 @@ def _labelled(norm: str) -> list[Span]:
             count >= _MIN_LABELLED_DIGITS
             and not _DATE.fullmatch(number)
             and not norm[end : end + 1].isdecimal()
+            and (below is None or _LINE_END.match(norm, end))
         ):
             spans.append(Span(start, end, KIND, LAYER))
     return spans

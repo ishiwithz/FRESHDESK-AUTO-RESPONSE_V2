@@ -186,7 +186,6 @@ EDGE_NEAR_MISS = [
     "loan scheme 101",
     "amount of 3 employees",
     "paid 120 staff",
-    "Basic Salary\n1045",
     "Windows 10k",
     "IP 192.168.100.20",
     "paid on 2026-10-06",
@@ -877,20 +876,82 @@ def test_payroll_phrasings_mask_only_the_amounts(text: str, amounts: list[str]) 
     assert [text[s.start : s.end] for s in money.find(text)] == amounts
 
 
+# A value on the line under its label, how a PDF payslip or a two-column HTML table pastes
+# (final re-review NB-2): a pay label alone on its line reaches over one line break (one blank
+# line may come between); a line with other words after the pay word reaches only a formatted
+# amount or "from" an amount. Only the amount is replaced.
+
+
 @pytest.mark.parametrize(
     ("text", "amounts"),
     [
-        ("Basic Salary\n1045", []),  # a table header over an employee number
-        ("Emp No\nName\nBasic Salary\n1045\nKasun", []),
-        ("Salary: 125000\nEmployee No: 4521", ["125000"]),
-        ("Salary:\n85,000", ["85,000"]),  # a label with a colon, its value on the next line
+        ("Basic Salary\n85,000\nAllowance\n12,500", ["85,000", "12,500"]),
+        ("Salary\n125,000\n", ["125,000"]),
+        ("Hi team,\nMy details:\nBasic Salary\n85000\nPlease correct it.", ["85000"]),
+        ("Gross Salary\nRs 95,000\nNet Salary\n88000", ["Rs 95,000", "88000"]),
+        ("Emp No\n1045\nBasic Salary\n85000", ["85000"]),
+        ("Basic Salary\t\n85,000", ["85,000"]),
+        ("Basic Salary -\n85,000", ["85,000"]),
+        ("Basic Salary:\n\n85,000", ["85,000"]),
+        ("Basic Salary\n\n85000 per month", ["85000"]),
+        ("Salary:\n85,000", ["85,000"]),
         ("Basic Salary:\r\n85,000", ["85,000"]),
+        ("The basic salary is\n85,000 per month", ["85,000"]),
+        ("Net pay for March\n85,000", ["85,000"]),
+        ("Salary was changed\nfrom 85000 to 80000", ["85000", "80000"]),
+        # alone under its label it is an amount; in a pasted table the header decides (masker)
+        ("Basic Salary\n1045", ["1045"]),
+        ("Salary: 125000\nEmployee No: 4521", ["125000"]),
     ],
 )
-def test_a_pay_word_never_reaches_over_a_line_break_except_after_a_colon(
+def test_a_value_on_the_line_under_its_pay_label_is_an_amount(
     text: str, amounts: list[str]
 ) -> None:
     assert [text[s.start : s.end] for s in money.find(text)] == amounts
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Salary processing fails\n500 Internal Server Error",
+        "Salary error\n404",
+        "Pay slip\n12345",
+        "Salary report for\n2026",
+        "Basic Salary\n\n\n85000",  # two blank lines: not its label
+        "Basic Salary\nAllowance\nNet Pay",
+        "Is the salary right?\n500 staff are asking",
+        "Salary\n3 days",
+    ],
+)
+def test_a_pay_word_reaches_no_further_over_line_breaks(text: str) -> None:
+    assert money.find(text) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [
+        ("Tel\n712 3456", "712 3456"),
+        ("Contact No\n7771234", "7771234"),
+        ("Mobile:\n\n712 3456", "712 3456"),
+        ("My details\nPhone -\n330 1234\nThanks", "330 1234"),
+    ],
+)
+def test_a_local_number_on_the_line_under_a_phone_label_is_a_phone(text: str, number: str) -> None:
+    start = text.index(number)
+    assert [(s.start, s.end) for s in phone.find(text)] == [(start, start + len(number))]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Mobile app crashes\n7771234 times",
+        "Tel\n2026-10-06",
+        "Phone\n7771234 is the ticket",  # the value must stand alone on its line
+        "Tel\n\n\n7771234",
+    ],
+)
+def test_a_phone_label_reaches_only_a_value_alone_on_the_next_line(text: str) -> None:
+    assert phone.find(text) == []
 
 
 @pytest.mark.parametrize(

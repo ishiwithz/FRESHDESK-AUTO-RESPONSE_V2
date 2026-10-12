@@ -314,7 +314,8 @@ Layers, in order:
 2. **Patterns, common to every country**: emails; phone numbers in any format (with a country code or
    the trunk 0 and 9 digits or more, or 7 digits or more after a phone label such as "Tel:" or
    "Mobile", decision 70); ID-like codes mixing letters and digits (e.g. `A123456`, `123456789V`);
-   employee numbers after an employee label (decision 69); money; dates of birth. Tables pasted into a
+   employee numbers after an employee label (decision 69); money; dates of birth. A value on the line
+   under its label ("Basic Salary" over "85000", "Tel" over "712 3456") counts too. Tables pasted into a
    ticket are read cell by cell under their headers, and an HTML body is made plain text before any
    layer runs (decision 75).
    Country-specific formats (table below) are deferred — see the note under the table.

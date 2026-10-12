@@ -20,9 +20,13 @@ allowance, gross and net pay apart is the point of most payroll questions.
   thousands separators, or in thousands ("45k", "85K"). Spaces, tabs, ":", "=", "-", brackets,
   Markdown marks ("**", "_", "`"), a bracketed currency ("Salary(LKR) 85,000") and filler words
   (is, of, was ...) may sit between them; up to five other words may too ("The salary of Nimal is
-  125,000"). The pay word never reaches over a line break, except right after a colon
-  ("Basic Salary:" with the value on the next line): a table header ("Basic Salary" over "1045")
-  is not a label for the number below it.
+  125,000"). The pay word reaches over one line break (and at most one blank line) when only such
+  filler stands after it on its line: "Basic Salary" over "85000", "Basic Salary:" over
+  "85,000", how a PDF payslip or a two-column HTML table pastes (final re-review NB-2). In a
+  pasted table the column header still decides the kind of a cell (the masker). With other words
+  after the pay word on its line, only a formatted amount, or an amount after "from", counts on
+  the next line ("Net pay for March" over "85,000", "Salary was changed" over "from 85000 to
+  80000"), so "Salary processing fails" over "500 Internal Server Error" stays text.
 * Code words between the pay word ("pay element 1001", "salary error 404", "pay slip 12345",
   "salary ticket 12345") stop the match for a bare digit run, but not for an amount written with
   thousands separators or decimals ("Salary slip shows 85,000"). A count word after the number
@@ -89,17 +93,28 @@ _ANY_WORD = r"(?:[^\W\d_]+(?:['\u2019][^\W\d_]+)?|(?:19|20)\d{2}(?!\d))"  # a wo
 _SEP = r"[ \t:=,()*_`-]{1,3}"  # what may stand between words: never a line break
 _GAP = rf"(?:{_SEP}{_ANY_WORD}){{0,5}}?{_SEP}"  # up to five words, then a separator
 _GAP_NO_CODE_WORD = rf"(?:{_SEP}(?!{_CODE_WORD}\b){_ANY_WORD}){{0,5}}?{_SEP}"  # no code word
-# What may stand between a pay word and its amount: blanks, punctuation, a bracketed currency,
-# filler words, and one line break right after a colon ("Basic Salary:" over "85,000").
+# What may stand between a pay word and its amount on one line: blanks, punctuation, a bracketed
+# currency and filler words.
 _NEAR_FILL = (
-    rf"(?:\((?:{_CODE}|{_SYMBOL})\)|[ \t]|[:=()*_`-]|(?<=:)[ \t]*\r?\n"
+    rf"(?:\((?:{_CODE}|{_SYMBOL})\)|[ \t]|[:=()*_`-]"
     r"|\b(?:is|of|was|to|at|about|around|salary|pay)\b)"
 )
+# The end of the pay word's line, and at most one blank line: the value is on the next line.
+_LINE_BREAK = r"[ \t]*\r?\n(?:[ \t]*\r?\n)?[ \t]*"
 _PAY_AMOUNT = rf"{_CURRENCY_PREFIX}(?:{_THOUSANDS}|{_pay_amount(_NUMBER)})"
-_PAY_NEAR = rf"{_PAY_WORD}{_NEAR_FILL}{{1,8}}(?P<near>{_PAY_AMOUNT})"
+# "Basic Salary: 85,000", or the label alone on its line over its value ("Basic Salary\n85000")
+_PAY_NEAR = (
+    rf"{_PAY_WORD}(?:{_NEAR_FILL}{{1,8}}|{_NEAR_FILL}{{0,8}}{_LINE_BREAK})(?P<near>{_PAY_AMOUNT})"
+)
 _FORMATTED_AMOUNT = rf"{_CURRENCY_PREFIX}{_pay_amount(_FORMATTED)}"
 _PAY_FAR = rf"{_PAY_WORD}{_GAP_NO_CODE_WORD}(?P<far>{_PAY_AMOUNT})"
 _PAY_FAR_FORMATTED = rf"{_PAY_WORD}{_GAP}(?P<formatted>{_FORMATTED_AMOUNT})"
+# Other words after the pay word end its line: only a formatted amount, or one after "from", on
+# the next line ("Net pay for March\n85,000", "Salary was changed\nfrom 85000 to 80000").
+_PAY_BELOW = (
+    rf"{_PAY_WORD}(?:{_SEP}{_ANY_WORD}){{1,5}}?[ \t:=,()*_`-]{{0,3}}{_LINE_BREAK}"
+    rf"(?:from[ \t]+(?P<below_from>{_PAY_AMOUNT})|(?P<below>{_FORMATTED_AMOUNT}))"
+)
 _NEXT_AMOUNT = re.compile(rf"{_GAP}(?P<next>{_FORMATTED_AMOUNT})", re.IGNORECASE)
 _TO_AMOUNT = re.compile(rf"[ \t]+to[ \t]+(?P<next>{_PAY_AMOUNT})", re.IGNORECASE)
 _CURRENCY_FIRST = (
@@ -117,7 +132,8 @@ _TWO_DECIMALS = (
     r"|\d{1,3}(?:\.\d{3})+,\d{2})(?![\d]|[.,]\d)"
 )
 _AMOUNT = re.compile(
-    f"{_PAY_NEAR}|{_PAY_FAR}|{_PAY_FAR_FORMATTED}|{_CURRENCY_FIRST}|{_CURRENCY_LAST}|{_TWO_DECIMALS}",
+    f"{_PAY_NEAR}|{_PAY_FAR}|{_PAY_FAR_FORMATTED}|{_PAY_BELOW}"
+    f"|{_CURRENCY_FIRST}|{_CURRENCY_LAST}|{_TWO_DECIMALS}",
     re.IGNORECASE,
 )
 

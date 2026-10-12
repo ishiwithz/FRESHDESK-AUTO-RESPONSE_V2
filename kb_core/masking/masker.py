@@ -571,10 +571,19 @@ class MaskSession:
         """Layers 2 and 5, and 3 and 4 when `full`, minus what the allow-list covers.
 
         Table cells count as layer 2, or layer 4 for the names in a "Name" column (`full` only).
+        A pattern that finds a table cell as another kind yields to the cell: the column header
+        decides ("Basic Salary" right above the first "Emp No" value of a pasted table).
         """
         folded = text.translate(_MARKDOWN_MARKS)  # "**85,000**": same length, same offsets
-        spans = [span for module in COMMON for span in module.find(folded)]
-        spans += [s for s in find_table_cells(folded) if full or s.layer != _NAME_LAYER]
+        cells = find_table_cells(folded)
+        typed = {(cell.start, cell.end): cell.kind for cell in cells}
+        spans = [
+            span
+            for module in COMMON
+            for span in module.find(folded)
+            if typed.get((span.start, span.end), span.kind) == span.kind
+        ]
+        spans += [s for s in cells if full or s.layer != _NAME_LAYER]
         if full:
             spans += find_client_patterns(text, self._client_patterns)
             spans += find_names(text)

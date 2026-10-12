@@ -526,6 +526,35 @@
         "Saltmere Hotels"
       ],
       "keep": ["ESS", "HR Team"]
+    },
+    {
+      "id": "T19-values-under-their-labels",
+      "known": {
+        "people": ["Chamari Wijesekara", "Dinesh Rathnayake"],
+        "emails": ["chamari.w@example.lk"],
+        "phones": ["+94715550123"],
+        "companies": ["Bluepeak Logistics"]
+      },
+      "parts": [
+        "Payslip values pasted from the PDF",
+        "Hi Support,\n\nMy payslip shows:\nBasic Salary\n86,500\nAllowance\n11,250\nNet Salary\n93100\n\nThe basic salary is\n86,500 per month.\n\nRegards,\nChamari Wijesekara",
+        "Hi Chamari,\n\nPlease confirm these values:\nEmp No\n2051\nGross Salary -\n97,750\nTel\n712 3344\n\nThanks,\nDinesh Rathnayake",
+        "Net pay for October\n88,400\nSalary was changed\nfrom 84000 to 82000\nBasic Salary:\n\n86,500"
+      ],
+      "planted": [
+        "86,500",
+        "11,250",
+        "93100",
+        "2051",
+        "97,750",
+        "712 3344",
+        "88,400",
+        "84000",
+        "82000",
+        "Chamari Wijesekara",
+        "Dinesh Rathnayake"
+      ],
+      "keep": ["Basic Salary", "Allowance", "Net Salary", "Gross Salary", "Emp No", "Net pay for October"]
     }
   ]
 }
