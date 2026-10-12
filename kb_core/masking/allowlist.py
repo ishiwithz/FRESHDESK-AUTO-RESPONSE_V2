@@ -5,14 +5,20 @@ Terms come from the guides (`guide_terms` reads them from the database) and from
 inside an occurrence of a term in the text, so "Grace" inside "Grace Period" is left alone but
 a lone "Grace" is still masked.
 
-A single-word term that only the guides give ("Mark", "May", "Grace" as bold UI words) never
-covers or cuts a name (a PERSON or COMPANY span): such words are also given names. Multi-word
-terms ("Pass Mark", "Grace Period") and the hand-kept terms, which are product vocabulary by
-policy, do.
+A single-word term that only the guides give ("Mark", "May", "Grace" as bold UI words, but also
+product words such as "Nopay") is weaker for a name (a PERSON or COMPANY span), because such
+words are also given names (rulings R-c, final re-review NB-1):
+* it never exempts a known value (layer 1) and never cuts the middle of a name;
+* it covers a whole one-word name of the name layer (layer 4), so "The Nopay deduction" keeps its
+  product word, unless the word is in `names`, the words of the names the session knows;
+* it is cut from the edges of a name of the name layer ("Kasun Wickramage" of "Kasun Wickramage
+  Nopay"), again unless it is in `names`.
+Multi-word terms ("Pass Mark", "Grace Period") and the hand-kept terms, which are product
+vocabulary by policy, cover and cut names anywhere.
 """
 
 import re
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -23,10 +29,12 @@ from kb_core.masking.engine import Kind, Span
 type Conn = psycopg.Connection[dict[str, Any]]
 
 _NAME_KINDS: frozenset[Kind] = frozenset({"PERSON", "COMPANY"})
+_NAME_LAYER = 4
 
 ALLOWLIST_FILE = Path(__file__).parent / "allowlist.txt"
 
 _WORD = re.compile(r"\w+")
+_TOKEN = re.compile(r"\S+")
 _WORD_START = re.compile(r"(?<!\w)\w+")
 _EDGE_PUNCTUATION = re.compile(r"^\W+|\W+$")
 
@@ -113,28 +121,51 @@ class Allowlist:
     def __len__(self) -> int:
         return self._count
 
-    def _counts_for(self, term: str, span: Span) -> bool:
-        """A single-word guide term does not count for a name."""
+    def _strong(self, term: str, span: Span) -> bool:
+        """Whether a term counts for a span everywhere: a single-word guide term not for a name."""
         return span.kind not in _NAME_KINDS or term.casefold() not in self._not_for_names
 
-    def covers(self, text: str, span: Span) -> bool:
-        """True if text[span.start:span.end] lies inside one occurrence of an allow-list term."""
-        if span.end <= span.start or not self._index:
+    def _is_weak_word(self, token: str, names: frozenset[str]) -> bool:
+        key = _EDGE_PUNCTUATION.sub("", token).casefold()
+        return key in self._not_for_names and key not in names
+
+    def covers(self, text: str, span: Span, names: frozenset[str] = frozenset()) -> bool:
+        """True if text[span.start:span.end] lies inside one occurrence of an allow-list term.
+
+        For a name, a single-word guide term counts only for a whole one-word name of the name
+        layer that is not in `names` (see the module doc).
+        """
+        value = text[span.start : span.end]
+        one_word_name = span.layer == _NAME_LAYER and len(value.split()) == 1
+
+        def counts(term: str) -> bool:
+            return self._strong(term, span) or (one_word_name and term.casefold() not in names)
+
+        return self._covered(text, span.start, span.end, counts)
+
+    def holds_term(self, text: str, start: int, end: int) -> bool:
+        """True if text[start:end] lies inside an occurrence of any term, single-word guide terms
+        included (the name layer never grows a name over a product word)."""
+        return self._covered(text, start, end, lambda term: True)
+
+    def _covered(self, text: str, start: int, end: int, counts: Callable[[str], bool]) -> bool:
+        if end <= start or not self._index:
             return False
-        for start in _run_starts_back(text, span.start, self._max_words):
-            word = _WORD.match(text, start)
+        for begin in _run_starts_back(text, start, self._max_words):
+            word = _WORD.match(text, begin)
             if word is None:
                 continue
             for term in self._index.get(word.group().casefold(), ()):
-                if not self._counts_for(term, span):
+                if not counts(term):
                     continue
-                found = self._pattern(term).match(text, start)
-                if found is not None and found.end() >= span.end:
+                found = self._pattern(term).match(text, begin)
+                if found is not None and found.end() >= end:
                     return True
         return False
 
     def occurrences(self, text: str, span: Span) -> list[tuple[int, int]]:
-        """(start, end) of every term occurrence in `text` that overlaps the span."""
+        """(start, end) of every term occurrence in `text` that overlaps the span (for a name,
+        not those of single-word guide terms)."""
         if span.end <= span.start or not self._index:
             return []
         starts = set(_run_starts_back(text, span.start, self._max_words))
@@ -145,22 +176,21 @@ class Allowlist:
             if word is None:
                 continue
             for term in self._index.get(word.group().casefold(), ()):
-                if not self._counts_for(term, span):
+                if not self._strong(term, span):
                     continue
                 found_term = self._pattern(term).match(text, start)
                 if found_term is not None and found_term.end() > span.start:
                     found.append((start, found_term.end()))
         return found
 
-    def trim(self, text: str, span: Span) -> list[Span]:
+    def trim(self, text: str, span: Span, names: frozenset[str] = frozenset()) -> list[Span]:
         """The parts of `span` outside the term occurrences that overlap it (blank parts dropped).
 
-        A span with no term in it comes back unchanged. For a name, a single-word guide term
-        never cuts (see the module doc).
+        A span with no term in it comes back unchanged. A name of the name layer also loses the
+        single-word guide terms at its edges that are not in `names`; one never cuts its middle
+        (see the module doc).
         """
         cuts = sorted(self.occurrences(text, span))
-        if not cuts:
-            return [span]
         parts = []
         cursor = span.start
         for start, end in cuts:
@@ -169,7 +199,25 @@ class Allowlist:
             cursor = max(cursor, end)
         if cursor < span.end:
             parts.append((cursor, span.end))
-        return [Span(a, b, span.kind, span.layer) for a, b in parts if text[a:b].strip()]
+        kept = [Span(a, b, span.kind, span.layer) for a, b in parts if text[a:b].strip()]
+        if span.kind not in _NAME_KINDS or span.layer != _NAME_LAYER or not self._not_for_names:
+            return kept if cuts else [span]
+        peeled = [p for part in kept if (p := self._peeled(text, part, names)) is not None]
+        return [span] if peeled == [span] else peeled
+
+    def _peeled(self, text: str, span: Span, names: frozenset[str]) -> Span | None:
+        """`span` without the single-word guide terms at its edges; None if nothing is left."""
+        tokens = list(_TOKEN.finditer(text, span.start, span.end))
+        first, last = 0, len(tokens)
+        while first < last and self._is_weak_word(tokens[first].group(), names):
+            first += 1
+        while last > first and self._is_weak_word(tokens[last - 1].group(), names):
+            last -= 1
+        if first == last:
+            return None
+        if first == 0 and last == len(tokens):
+            return span
+        return Span(tokens[first].start(), tokens[last - 1].end(), span.kind, span.layer)
 
     def _pattern(self, term: str) -> re.Pattern[str]:
         pattern = self._patterns.get(term)

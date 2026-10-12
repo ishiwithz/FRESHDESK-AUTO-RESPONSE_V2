@@ -40,6 +40,8 @@ from kb_core.masking.types import MaskingUnavailableError
 if TYPE_CHECKING:
     from presidio_analyzer import AnalyzerEngine
 
+    from kb_core.masking.allowlist import Allowlist
+
 KIND: Kind = "PERSON"
 LAYER = 4
 MIN_SCORE = 0.6
@@ -359,11 +361,41 @@ def _backstop_word(word: str) -> bool:
     )
 
 
-def unknown_words(text: str) -> list[Span]:
+def _is_term(terms: Allowlist | None, text: str, start: int, end: int) -> bool:
+    return terms is not None and terms.holds_term(text, start, end)
+
+
+# Closing words and weekdays: never a word of a name to remember for the session.
+_CLOSING_NAME_WORDS = frozenset(
+    {"thanks", "thank", "best", "cheers", "sincerely", "yours", "faithfully", "truly", "wishes",
+     "kind", "kindest", "warm", "warmest", "br", "many", "monday", "tuesday", "wednesday",
+     "thursday", "friday", "saturday", "sunday"}
+)  # fmt: skip
+_NAME_TOKEN = re.compile(rf"{_LETTER}+(?:['\u2019-]{_LETTER}+)*")
+_INITIAL_TOKEN = re.compile(rf"{_UPPER}\.")
+
+
+def is_name_word(token: str) -> bool:
+    """Whether a word may be part of a name the session remembers (final re-review NB-5).
+
+    Letters only (an inner ' or - allowed) or an initial ("A."); not a stop word, greeting,
+    courtesy, closing, title or team word or a weekday; not an all-capital word of two letters
+    (OT, HR). "@Pradeep", "pls", "The", "OT" and "Monday" are not.
+    """
+    if _INITIAL_TOKEN.fullmatch(token):
+        return True
+    if not _NAME_TOKEN.fullmatch(token) or (len(token) <= 2 and token.isupper()):
+        return False
+    key = token.casefold()
+    return key not in not_name_words() and key not in _CLOSING_NAME_WORDS
+
+
+def unknown_words(text: str, terms: Allowlist | None = None) -> list[Span]:
     """The backstop: runs of one to three capitalised words that the model does not know.
 
-    Words must stand next to each other on one line; a known word, a comma or a possessive "'s"
-    ends a run. A longer run is cut into spans of three.
+    Words must stand next to each other on one line; a known word, a word of an allow-list term
+    (`terms`, single-word guide terms included), a comma or a possessive "'s" ends a run. A longer
+    run is cut into spans of three.
     """
     spans: list[Span] = []
     run: list[tuple[int, int]] = []
@@ -379,7 +411,7 @@ def unknown_words(text: str) -> list[Span]:
         possessive = _POSSESSIVE.search(word)
         if possessive:
             end, word = start + possessive.start(), word[: possessive.start()]
-        if not _backstop_word(word):
+        if not _backstop_word(word) or _is_term(terms, text, start, end):
             flush()
             continue
         if run and not _GAP.fullmatch(text, run[-1][1], start):
@@ -431,17 +463,27 @@ def _is_proper_noun(word: str) -> bool:
     )
 
 
-def _extended(text: str, span: Span) -> Span:
+def _extended(text: str, span: Span, terms: Allowlist | None = None) -> Span:
     """A name with the rest of it that the model left out: the next word on the line when it
     is a proper noun, or the next two when an everyday word stands between ("Rhea" + "May
-    Ocampo", where the model took "May" for the month)."""
+    Ocampo", where the model took "May" for the month). The new last word is never a word of an
+    allow-list term (`terms`, single-word guide terms included): "Kasun Wickramage Nopay" stays
+    "Kasun Wickramage" (final re-review NB-7); a guide term in the middle ("May" as a bold UI
+    word in "Rhea May Ocampo") does not stop the name (ruling R-c)."""
     first = _NEXT_WORD.match(text, span.end)
     if first is None:
         return span
     if _is_proper_noun(first["word"]):
+        if _is_term(terms, text, *first.span("word")):
+            return span
         return Span(span.start, first.end(), KIND, LAYER)
     second = _NEXT_WORD.match(text, first.end())
-    if second is not None and not _is_non_name(first["word"]) and _is_proper_noun(second["word"]):
+    if (
+        second is not None
+        and not _is_non_name(first["word"])
+        and _is_proper_noun(second["word"])
+        and not _is_term(terms, text, *second.span("word"))
+    ):
         return Span(span.start, second.end(), KIND, LAYER)
     return span
 
@@ -456,9 +498,13 @@ def _merged(spans: Iterable[Span]) -> list[Span]:
     return merged
 
 
-def find(text: str) -> list[Span]:
-    """Layer-4 PERSON spans in text order; a name two detectors find is one span."""
+def find(text: str, terms: Allowlist | None = None) -> list[Span]:
+    """Layer-4 PERSON spans in text order; a name two detectors find is one span.
+
+    With `terms` the backstop and the growth of a name stop at allow-listed words; cutting a
+    found span around a term is the masker's job.
+    """
     if not text.strip():
         return []
-    spans = set(_model_names(text)) | set(salutations(text)) | set(unknown_words(text))
-    return _merged(_extended(text, span) for span in _merged(spans))
+    spans = set(_model_names(text)) | set(salutations(text)) | set(unknown_words(text, terms))
+    return _merged(_extended(text, span, terms) for span in _merged(spans))

@@ -52,7 +52,12 @@ from kb_core.masking.known import (
 from kb_core.masking.known import find as find_known
 from kb_core.masking.markup import to_plain
 from kb_core.masking.names import find as find_names
-from kb_core.masking.names import is_everyday_name, is_unknown_word, not_name_words
+from kb_core.masking.names import (
+    is_everyday_name,
+    is_name_word,
+    is_unknown_word,
+    not_name_words,
+)
 from kb_core.masking.patterns import CATCH_ALL, COMMON
 from kb_core.masking.patterns._text import normalise
 from kb_core.masking.tables import find as find_table_cells
@@ -68,6 +73,7 @@ _NAME_LAYER = 4
 # ("My" in "My Leave Balance").
 _FUNCTION_WORDS = frozenset({"my", "the", "a", "an", "our", "your", "his", "her", "their"})
 _WORD_TOKEN = re.compile(r"\w+")
+_TOKEN = re.compile(r"\S+")
 _NAME_WORD = re.compile(r"[^\W\d_]{2,}")
 _NOT_DIGIT = re.compile(r"\D")
 _CENTS = re.compile(r"[.,]\d{1,2}(?!\d)")
@@ -361,6 +367,7 @@ class MaskSession:
         self._learned: list[str] = []  # multi-word names layer 4 found in this session
         self._echoes: set[tuple[Kind, str]] = set()  # (kind, echo key) of every replaced form
         self._replaced_names: list[frozenset[str]] = []  # words of every replaced person
+        self._names_cache: tuple[int, frozenset[str]] = (-1, frozenset())
 
     @property
     def mapping(self) -> Mapping[str, str]:
@@ -488,15 +495,36 @@ class MaskSession:
         return list(dict.fromkeys(name for owner, name in candidates if words <= owner))
 
     def _learn(self, text: str, spans: Iterable[Span]) -> bool:
-        """Remember the multi-word names of layer 4; True if there is a new one."""
+        """Remember the multi-word names of layer 4; True if there is a new one.
+
+        Only a span whose every word could be a name's is remembered (final re-review NB-5): no
+        stop, greeting, closing or title word, no code-like token ("@Pradeep pls"), and no word
+        of an allow-list term ("The Nopay", "Monday Payroll Run"), so a false hit of the name
+        layer is not masked again everywhere in the ticket.
+        """
         new = False
         for span in spans:
-            if span.kind == "PERSON" and span.layer == _NAME_LAYER:
+            if span.kind == "PERSON" and span.layer == _NAME_LAYER and self._learnable(text, span):
                 name = " ".join(text[span.start : span.end].split())
                 if " " in name and name not in self._learned:
                     self._learned.append(name)
                     new = True
         return new
+
+    def _learnable(self, text: str, span: Span) -> bool:
+        return all(
+            is_name_word(token.group())
+            and not self._allowlist.holds_term(text, token.start(), token.end())
+            for token in _TOKEN.finditer(text, span.start, span.end)
+        )
+
+    def _session_names(self) -> frozenset[str]:
+        """The words of the requester's and agents' names and of the names learned so far."""
+        if self._names_cache[0] != len(self._learned):
+            words = {word for owner, _ in self._people for word in owner}
+            words.update(word for name in self._learned for word in _name_words(name))
+            self._names_cache = (len(self._learned), frozenset(words))
+        return self._names_cache[1]
 
     def _remember(self, kind: Kind, form: str, layer: int) -> None:
         key = (kind, _key(form))
@@ -555,7 +583,7 @@ class MaskSession:
         """Whether masking would have left this span alone: layer 1 only for a one-word name."""
         if span.layer == 1:
             return self._is_product_word(text, span)
-        return self._allowlist.covers(text, span)
+        return self._allowlist.covers(text, span, self._session_names())
 
     def _spans(self, text: str, *, full: bool) -> list[Span]:
         """The spans to mask: layers 1 to 5 (`full`) or layers 1, 2 and 5 and the names learned
@@ -586,7 +614,7 @@ class MaskSession:
         spans += [s for s in cells if full or s.layer != _NAME_LAYER]
         if full:
             spans += find_client_patterns(text, self._client_patterns)
-            spans += find_names(text)
+            spans += find_names(text, self._allowlist)
         spans += CATCH_ALL.find(folded)
         return [part for span in spans for part in self._left_to_mask(text, span)]
 
@@ -596,11 +624,12 @@ class MaskSession:
         Nothing if a term covers it. For a name that runs into a term, the words outside the
         term, without "My", "The", ... at their ends.
         """
-        if self._allowlist.covers(text, span):
+        names = self._session_names()
+        if self._allowlist.covers(text, span, names):
             return []
         if span.layer != _NAME_LAYER:
             return [span]
-        parts = self._allowlist.trim(text, span)
+        parts = self._allowlist.trim(text, span, names)
         if parts == [span]:
             return parts
         return [kept for part in parts if (kept := _without_function_words(text, part)) is not None]

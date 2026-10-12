@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from kb_core.masking import names
+from kb_core.masking.allowlist import Allowlist
 from kb_core.masking.engine import Span
 from kb_core.masking.types import MaskingUnavailableError
 
@@ -402,7 +403,7 @@ def model_says(monkeypatch: pytest.MonkeyPatch, *ranges: tuple[int, int]) -> Non
 
     monkeypatch.setattr(names, "analyzer", lambda: FakeAnalyzer())
     monkeypatch.setattr(
-        names, "unknown_words", lambda text: []
+        names, "unknown_words", lambda text, terms=None: []
     )  # the backstop needs the real model
 
 
@@ -508,3 +509,45 @@ def test_a_name_does_not_grow_over_words_cells_or_punctuation(text: str) -> None
     start = text.index("Kasun")
     span = Span(start, start + 5, "PERSON", 4)
     assert names._extended(text, span) == span
+
+
+# product words of the guides never become part of a name (final re-review NB-7, NB-1)
+
+PRODUCT_TERMS = Allowlist.from_terms(["Leave Balance"], ["Nopay", "Shortleave"])
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Kasun Wickramage Nopay is wrong.", "Kasun Wickramage"),
+        ("Ask Rhea May Shortleave now", "Rhea"),
+        ("Ask Kasun Leave Balance first", "Kasun"),
+    ],
+)
+def test_a_name_does_not_grow_over_an_allow_listed_word(text: str, name: str) -> None:
+    start = text.index(name)
+    span = Span(start, start + len(name), "PERSON", 4)
+    assert names._extended(text, span, PRODUCT_TERMS) == span
+
+
+def test_the_backstop_does_not_take_an_allow_listed_word() -> None:
+    text = "The Nopay of Wickramage Shortleave is wrong."
+    found = [text[s.start : s.end] for s in names.unknown_words(text, PRODUCT_TERMS)]
+    assert found == ["Wickramage"]
+
+
+# what a learned name may hold (final re-review NB-5)
+
+
+@pytest.mark.parametrize("word", ["Pradeep", "KUMARASIRI", "D'Silva", "Anne-Marie", "A.", "Nimal"])
+def test_words_that_can_be_learned_as_a_name(word: str) -> None:
+    assert names.is_name_word(word)
+
+
+@pytest.mark.parametrize(
+    "word",
+    ["@Pradeep", "pls", "The", "OT", "HR", "Monday", "Regards", "Thanks", "Cheers", "Best",
+     "Senior", "Manager", "Hi", "Dear", "Team", "x_1", "Leave2", "#123", "Payroll/Run"],
+)  # fmt: skip
+def test_words_that_are_never_learned_as_a_name(word: str) -> None:
+    assert not names.is_name_word(word)

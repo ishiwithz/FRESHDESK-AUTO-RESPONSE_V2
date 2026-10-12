@@ -3,6 +3,8 @@
 import time
 from pathlib import Path
 
+import pytest
+
 import kb_core.masking
 from kb_core.masking.allowlist import ALLOWLIST_FILE, Allowlist, chunk_terms, file_terms
 from kb_core.masking.engine import Span
@@ -236,12 +238,16 @@ def test_an_empty_allowlist_trims_nothing() -> None:
 GUIDE = Allowlist.from_terms(["Payslip"], ["Mark", "May", "Pass Mark", "Payslip"])
 
 
-def test_a_single_word_guide_term_does_not_cover_a_name() -> None:
+def test_a_single_word_guide_term_covers_a_one_word_name_span_of_the_name_layer_only() -> None:
+    # final re-review NB-1: a product word the name layer took ("Nopay") is the guides' word,
+    # unless it is a word of a name this session knows; a known value (layer 1) never yields
     text = "Hi Mark, the Pass Mark is 40"
-    assert not GUIDE.covers(text, Span(3, 7, "PERSON", 4))
+    assert GUIDE.covers(text, Span(3, 7, "PERSON", 4))
+    assert not GUIDE.covers(text, Span(3, 7, "PERSON", 4), names=frozenset({"mark"}))
     assert not GUIDE.covers(text, Span(3, 7, "PERSON", 1))
     assert not GUIDE.covers(text, Span(3, 7, "COMPANY", 1))
     assert GUIDE.covers(text, Span(18, 22, "PERSON", 1))  # inside "Pass Mark"
+    assert not GUIDE.covers("Mark Villanueva", Span(0, 15, "PERSON", 4))
 
 
 def test_a_single_word_guide_term_still_covers_other_kinds() -> None:
@@ -256,6 +262,31 @@ def test_a_single_word_guide_term_never_cuts_a_name() -> None:
     text = "Jhun Mark Villanueva and Rhea May Ocampo"
     assert GUIDE.trim(text, Span(0, 20, "PERSON", 4)) == [Span(0, 20, "PERSON", 4)]
     assert GUIDE.trim(text, Span(25, 40, "PERSON", 4)) == [Span(25, 40, "PERSON", 4)]
+
+
+PRODUCT = Allowlist.from_terms([], ["Nopay", "Shortleave", "Mark"])
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ("Kasun Wickramage Nopay", "Kasun Wickramage"),
+        ("Shortleave Kasun Nopay", "Kasun"),
+        ("Kasun Nopay Shortleave", "Kasun"),
+        ("Jhun Mark", "Jhun"),
+    ],
+)
+def test_a_single_word_guide_term_is_cut_from_the_edges_of_a_name(text: str, kept: str) -> None:
+    start = text.index(kept)
+    assert PRODUCT.trim(text, Span(0, len(text), "PERSON", 4)) == [
+        Span(start, start + len(kept), "PERSON", 4)
+    ]
+
+
+def test_a_word_of_a_name_of_the_session_is_not_cut_from_the_edge() -> None:
+    text = "Jhun Mark"
+    span = Span(0, 9, "PERSON", 4)
+    assert PRODUCT.trim(text, span, names=frozenset({"mark"})) == [span]
 
 
 def test_a_multi_word_guide_term_still_cuts_a_name() -> None:

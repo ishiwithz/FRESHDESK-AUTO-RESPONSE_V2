@@ -329,7 +329,10 @@ The mapping is never stored, logged or sent; a `MaskSession` keeps it in memory 
 ticket only, so a draft reply can be unmasked locally (decision 67).
 
 **Allow-list** (never masked): PeoplesHR module names, screen names and field labels — built automatically
-from guide headings and bold UI terms, plus a hand-kept `allowlist.txt`.
+from guide headings and bold UI terms, plus a hand-kept `allowlist.txt`. A one-word guide term is weaker
+for names, since such words are also given names: it never exempts a known value or cuts the middle of a
+name, but a product word the name layer takes alone or at a name's edge stays readable, unless it is a
+word of a name the ticket already holds (decision 66, final re-review NB-1).
 
 | Country | Phone | Formats |
 | --- | --- | --- |

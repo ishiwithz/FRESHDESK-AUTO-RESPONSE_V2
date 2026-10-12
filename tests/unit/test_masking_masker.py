@@ -393,7 +393,9 @@ def test_overlapping_names_of_two_layers_are_merged_into_their_union(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     text = "Please ask Yasiru Perera to confirm"
-    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(11, 24, "PERSON", 4)])
+    monkeypatch.setattr(
+        "kb_core.masking.masker.find_names", lambda t, *_: [Span(11, 24, "PERSON", 4)]
+    )
     s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("Nimal Perera",)))
     assert s.mask(text).text == "Please ask <PERSON_1> to confirm"
     assert s.mapping == {"<PERSON_1>": "Yasiru Perera"}
@@ -401,7 +403,9 @@ def test_overlapping_names_of_two_layers_are_merged_into_their_union(
 
 
 def test_names_that_only_touch_are_not_merged(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(6, 12, "PERSON", 4)])
+    monkeypatch.setattr(
+        "kb_core.masking.masker.find_names", lambda t, *_: [Span(6, 12, "PERSON", 4)]
+    )
     s = PiiMasker(Allowlist.from_terms([])).session(KnownValues(people=("Nimal",)))
     assert s.mask("Nimal Perera").text == "<PERSON_1> <PERSON_2>"
 
@@ -439,7 +443,9 @@ def test_a_shared_word_never_unmasks_to_a_full_name(text: str, masked: str, bare
 def test_a_name_span_that_is_only_function_words_and_a_term_is_dropped(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(0, 16, "PERSON", 4)])
+    monkeypatch.setattr(
+        "kb_core.masking.masker.find_names", lambda t, *_: [Span(0, 16, "PERSON", 4)]
+    )
     masker = PiiMasker(Allowlist.from_terms(["Leave Balance"]))
     assert masker.mask("My Leave Balance shows zero").text == "My Leave Balance shows zero"
 
@@ -448,9 +454,13 @@ def test_a_name_span_keeps_the_words_outside_the_allow_listed_term(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     masker = PiiMasker(Allowlist.from_terms(["Leave Balance"]))
-    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(0, 26, "PERSON", 4)])
+    monkeypatch.setattr(
+        "kb_core.masking.masker.find_names", lambda t, *_: [Span(0, 26, "PERSON", 4)]
+    )
     assert masker.mask("Kasun Perera Leave Balance").text == "<PERSON_1> Leave Balance"
-    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(0, 30, "PERSON", 4)])
+    monkeypatch.setattr(
+        "kb_core.masking.masker.find_names", lambda t, *_: [Span(0, 30, "PERSON", 4)]
+    )
     assert masker.mask("Our Leave Balance Kasun Perera").text == "Our Leave Balance <PERSON_1>"
 
 
@@ -559,7 +569,9 @@ def test_an_initial_in_front_of_an_allow_listed_term_is_not_taken_for_a_function
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     text = "A. Perera Leave Balance"
-    monkeypatch.setattr("kb_core.masking.masker.find_names", lambda t: [Span(0, 23, "PERSON", 4)])
+    monkeypatch.setattr(
+        "kb_core.masking.masker.find_names", lambda t, *_: [Span(0, 23, "PERSON", 4)]
+    )
     masker = PiiMasker(Allowlist.from_terms(["Leave Balance"]))
     assert masker.mask(text).text == "<PERSON_1> Leave Balance"
 
@@ -845,6 +857,81 @@ def test_one_name_cut_by_nothing_is_one_placeholder(guide_masker: PiiMasker) -> 
 def test_a_multi_word_guide_term_still_exempts_a_known_word(guide_masker: PiiMasker) -> None:
     s = guide_masker.session(KnownValues(people=("Jhun Mark Villanueva", "Ana Cruz")))
     assert s.mask("The Pass Mark is 40, Mark.").text == "The Pass Mark is 40, <PERSON_1>."
+
+
+# a one-word guide term the name layer takes stays the guides' word (final re-review NB-1, NB-5,
+# NB-7): product words with no vector, a name grown over them, names learned from false hits
+
+
+@pytest.fixture
+def product_masker(name_analyzer: object) -> PiiMasker:
+    guide = ["Nopay", "Shortleave", "Paysheet", "Mark", "Grace", "Payroll", "Pass Mark"]
+    return PiiMasker(Allowlist.from_terms(file_terms(), guide))
+
+
+PRODUCT_SENTENCES = [
+    "The {w} deduction is wrong for March.",
+    "Please check {w} for my team.",
+    "{w} is not working since Monday.",
+    "Go to Payroll > {w} and click Save.",
+    "Why is the {w} report empty?",
+    "{w} deduction wrong",  # a search query
+]
+
+
+@pytest.mark.parametrize("word", ["Nopay", "Shortleave", "Paysheet"])
+@pytest.mark.parametrize("sentence", PRODUCT_SENTENCES)
+def test_a_one_word_guide_term_is_not_taken_for_a_name(
+    product_masker: PiiMasker, word: str, sentence: str
+) -> None:
+    text = sentence.format(w=word)
+    assert product_masker.mask(text).text == text
+
+
+def test_the_leak_check_lets_a_guide_term_through(product_masker: PiiMasker) -> None:
+    s = product_masker.session(KnownValues(people=("Kasun Wickramage", "Ana Cruz")))
+    s.mask("The Nopay deduction of Kasun Wickramage is wrong.")
+    assert s.find_leaks("Please open **Nopay** and check the nopay days.") == []
+
+
+def test_a_name_is_not_grown_over_a_guide_term(product_masker: PiiMasker) -> None:
+    out = product_masker.mask("Kasun Wickramage Nopay is wrong. Later the Nopay report failed.")
+    assert "Kasun" not in out.text and "Wickramage" not in out.text
+    assert out.text.count("Nopay") == 2
+
+
+@pytest.mark.parametrize(
+    ("known", "text", "masked"),
+    [
+        (
+            ("Jhun Mark Villanueva", "Ana Cruz"),
+            "Hi Mark, the Pass Mark is wrong.",
+            "Hi <PERSON_1>, the Pass Mark is wrong.",
+        ),
+        (("Ana Cruz", "Mary Grace Santos"), "Thanks Grace.", "Thanks <PERSON_1>."),
+    ],
+)
+def test_a_guide_term_that_is_a_word_of_a_known_name_is_still_masked(
+    product_masker: PiiMasker, known: tuple[str, ...], text: str, masked: str
+) -> None:
+    assert product_masker.session(KnownValues(people=known)).mask(text).text == masked
+
+
+@pytest.mark.parametrize(
+    ("first", "later", "phrase"),
+    [
+        ("Hi Kasun Shortleave, it is not approved.", "Shortleave is needed today.", "Shortleave"),
+        ("Dear Nimal Nopay\nThe Nopay days are wrong.", "Nopay must be 2.", "Nopay"),
+        ("Hi OT Hours,", "The OT Hours report is blank.", "OT Hours"),
+        ("Dear Monday Payroll Run", "The Monday Payroll Run failed.", "Monday Payroll Run"),
+    ],
+)  # fmt: skip
+def test_a_phrase_that_is_no_name_is_not_learned(
+    product_masker: PiiMasker, first: str, later: str, phrase: str
+) -> None:
+    s = product_masker.session()
+    s.mask(first)
+    assert phrase in s.mask(later).text
 
 
 def test_a_hand_kept_single_word_term_still_exempts_a_name(masker: PiiMasker) -> None:
