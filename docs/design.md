@@ -305,9 +305,16 @@ masker; the OpenAI adapter's ticket-related methods accept only `MaskedText`.
 
 Layers, in order:
 1. **Known values from Freshdesk**: requester name/email/phone, agent names, client company name, names of
-   that company's other contacts. Exact, case-insensitive.
-2. **Patterns, common to every country**: emails; phone numbers in any format, with or without a country
-   code; ID-like codes mixing letters and digits (e.g. `A123456`, `123456789V`); money; dates of birth.
+   that company's other contacts. Exact, whole words; a multi-word value ignores case, a single word
+   (a one-word value or a word of a requester's or agent's name) matches as written, Capitalised and
+   ALL-CAPS, and in lower case only when the language model has no vector for it, so "May" masks
+   "May" but not "may"; other contacts match by their full name only (decisions 71, 75).
+2. **Patterns, common to every country**: emails; phone numbers in any format (with a country code or
+   the trunk 0 and 9 digits or more, or 7 digits or more after a phone label such as "Tel:" or
+   "Mobile", decision 70); ID-like codes mixing letters and digits (e.g. `A123456`, `123456789V`);
+   employee numbers after an employee label (decision 69); money; dates of birth. Tables pasted into a
+   ticket are read cell by cell under their headers, and an HTML body is made plain text before any
+   layer runs (decision 75).
    Country-specific formats (table below) are deferred — see the note under the table.
 3. **Per-client patterns**: optional regex per company for employee numbers (config table/file).
 4. **Name detection**: Presidio Analyzer + spaCy `en_core_web_lg`.

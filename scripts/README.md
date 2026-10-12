@@ -144,6 +144,19 @@ Two options for later:
   `GUIDES_DIR` on purpose. Without it such a scan refuses and changes nothing (decision 60):
   check `GUIDES_DIR` first.
 
+## Search
+
+```powershell
+uv run python -m guide_ingestor search "leave balance not showing" --company 42
+```
+
+The query is masked first (spec section 6). The first search in a process loads the language
+model for the name layer, which takes about 5 to 10 seconds and leaves the process holding about
+700 MB; the CLI runs one search per process, so it pays this every time. A long-running service
+should mask a short text once at start-up to warm it. A missing spaCy model, or a
+`MASKING_CLIENT_PATTERNS_FILE` that is set but missing or invalid, stops the search with a message
+and exit code 2.
+
 ## Later schema changes
 
 `alembic_version` is already at `0001`, so future migrations apply with:

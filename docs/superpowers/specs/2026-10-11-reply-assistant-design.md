@@ -109,17 +109,21 @@ client's system. For incidents it suggests the likely causes from the guides, wi
   choose the Freshdesk endpoint (search/filter or list + local filter) after checking the Freshdesk v2 API docs;
   paginate fully.
 - **Per ticket:**
-  - the ticket;
-  - all public conversations (`GET /tickets/{id}/conversations`, paginated);
+  - the ticket (use the plain-text fields: `description_text`, not the HTML `description`);
+  - all public conversations (`GET /tickets/{id}/conversations`, paginated; use `body_text`, not
+    `body`). The masker also turns any HTML it gets into plain text first, but the `*_text` fields
+    are the source;
   - the requester contact;
   - the company;
   - the agent list (cached per run);
   - the company's contacts (cached per company).
-- **Known values for masking:**
-  - the requester's name, email and phone;
-  - agent names;
-  - the company name;
-  - the names of the company's other contacts.
+- **Known values for masking** (`KnownValues`):
+  - `people`: the requester's name and the agent names (masked whole, word by word and in runs of
+    words);
+  - `emails` and `phones`: the requester's;
+  - `companies`: the company name;
+  - `contacts`: the names of the company's other contacts (masked by their full name only, so
+    hundreds of contacts do not turn everyday words such as "May" or "Mark" into people).
 - **Waiting on client.** A ticket whose last public message is from an agent is marked "Waiting on client" and not
   drafted.
 
@@ -162,8 +166,13 @@ client's system. For incidents it suggests the likely causes from the guides, wi
      - a worked example with bold values when it helps;
      - no sign-off.
    - Keep placeholders exactly as given, and never invent new personal data.
-6. **Leak check.** Run `session.find_leaks(reply)`. Any leak means the draft gets confidence `low` and the page
-   blocks Approve with "draft contains personal data the model invented; rewrite" until it is rewritten.
+6. **Leak check** (decision 67). Run `session.find_leaks(reply)` and `session.stray_placeholders(reply)`.
+   - **Block** Approve, with confidence `low` and "draft contains personal data from the ticket; rewrite",
+     on any leak with `echo` True (a value this ticket held) or of layer 1 (a known Freshdesk value), and on
+     any stray placeholder (`<Person_3>`, `[PERSON_3]`, an invented `<PERSON_9>`): `unmask` would leave it in
+     the note.
+   - **Warn** on the other leaks (new amounts, numbers, dates or names, usually the worked examples the house
+     style asks for): show them to the owner on the review page, highlighted, and let Approve go ahead.
 7. **Unmask locally** for display and posting.
 8. **Record tokens and cost** (prices from config) on the draft.
 
@@ -208,6 +217,9 @@ A draft with `kind=how_to` and no sections used is downgraded to `check`.
     the owner's masked comments, kind, confidence, token counts, rating, status, note id.
   - After a restart, the page re-fetches each ticket and rebuilds its `MaskSession`, which is deterministic for the
     same input, to unmask for display. If the ticket changed meanwhile, its draft is marked stale.
+  - Store a SHA-256 of the masked texts with each draft; after a rebuild, mask again and mark the draft stale
+    when the hash differs (the numbering can change when the guides' allow-list, the contacts or the model
+    changed).
   - Builder's call: new tables via Alembic migration 0002 in the `kb` database, or a local JSON store under `data/`
     (git-ignored). Choose the simpler one that meets this.
 - **Audit:** an append-only record per Freshdesk write:
