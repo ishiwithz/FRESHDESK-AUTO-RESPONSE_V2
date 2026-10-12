@@ -18,7 +18,7 @@ from guide_ingestor.naming import DuplicateGuideError
 from guide_ingestor.scan import MassRemovalError, Rebuild, ScanSummary, UnknownModuleError
 from kb_core.ai import AIRetryableError, ModelCheckError
 from kb_core.config import MissingSettingError, Settings
-from kb_core.masking import MaskingUnavailableError
+from kb_core.masking import ClientPatternsError, MaskingUnavailableError
 from kb_core.masking.masker import clear_masker_cache
 from kb_core.search import Hit, SearchResult
 from tests.support.fake_ai import FakeAI
@@ -398,4 +398,22 @@ def test_search_explains_a_missing_spacy_model(
     assert result.stderr == (
         "Search needs the spaCy model en_core_web_lg for masking; run `uv sync` to install it.\n"
     )
+    assert result.stdout == ""
+
+
+def test_search_explains_a_bad_client_patterns_file(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "connect", Connections(Mock()))
+    message = "MASKING_CLIENT_PATTERNS_FILE is set but the file does not exist; fix the setting."
+
+    def bad_file(*args: Any, **kwargs: Any) -> SearchResult:
+        raise ClientPatternsError(message)
+
+    monkeypatch.setattr(cli, "search_kb", bad_file)
+
+    result = runner.invoke(cli.app, ["search", "leave balance"])
+
+    assert result.exit_code == 2
+    assert result.stderr == f"Search cannot load the masking client patterns: {message}\n"
     assert result.stdout == ""

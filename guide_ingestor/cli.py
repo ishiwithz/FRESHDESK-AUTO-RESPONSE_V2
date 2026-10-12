@@ -27,7 +27,7 @@ from kb_core.ai import AIClient, AIError, get_ai_client
 from kb_core.config import MissingSettingError, Settings, get_settings
 from kb_core.db import connect
 from kb_core.logs import configure_logging
-from kb_core.masking import MaskingUnavailableError
+from kb_core.masking import ClientPatternsError, MaskingUnavailableError
 from kb_core.search import search as search_kb
 from kb_core.service import run_forever
 
@@ -183,5 +183,8 @@ def search(
             "Search needs the spaCy model en_core_web_lg for masking; run `uv sync` to install it.",
             err=True,
         )
+        raise typer.Exit(2) from None
+    except ClientPatternsError as exc:  # the message names a setting or a position, never a regex
+        typer.echo(f"Search cannot load the masking client patterns: {exc}", err=True)
         raise typer.Exit(2) from None
     typer.echo(format_results(result))

@@ -1,7 +1,10 @@
 import copy
 import dataclasses
 import pickle
+import subprocess
+import sys
 from dataclasses import FrozenInstanceError
+from pathlib import Path
 
 import pytest
 
@@ -14,6 +17,8 @@ from kb_core.masking import (
 )
 from kb_core.masking.masker import clear_masker_cache
 from tests.support.fake_masker import FakeMasker
+
+REPO = Path(__file__).resolve().parents[2]
 
 
 def test_direct_construction_is_refused() -> None:
@@ -83,3 +88,44 @@ def test_issued_masked_text_is_hashable_and_compares_by_text() -> None:
     assert hash(issue_masked_text("a")) == hash(issue_masked_text("a"))
     assert issue_masked_text("a") != issue_masked_text("b")
     assert "token" not in repr(issue_masked_text("a")).lower()
+
+
+# several masked parts in one prompt (final review M6)
+
+
+def test_join_masked_joins_masked_parts_into_one_masked_text() -> None:
+    from kb_core.masking import join_masked
+
+    joined = join_masked("\n\n---\n\n", [issue_masked_text("a <EMAIL_1>"), issue_masked_text("b")])
+    assert isinstance(joined, MaskedText) and joined.text == "a <EMAIL_1>\n\n---\n\nb"
+    assert join_masked(" ", []).text == ""
+
+
+def test_join_masked_takes_masked_parts_only() -> None:
+    from kb_core.masking import join_masked
+
+    with pytest.raises(TypeError, match="MaskedText"):
+        join_masked(" ", [issue_masked_text("a"), "raw ticket text"])  # type: ignore[list-item]
+
+
+@pytest.mark.parametrize("sep", ["Nimal Perera", "\n077 ", "x"])
+def test_join_masked_refuses_a_separator_with_letters_or_digits(sep: str) -> None:
+    from kb_core.masking import join_masked
+
+    with pytest.raises(ValueError, match="separator"):
+        join_masked(sep, [issue_masked_text("a"), issue_masked_text("b")])
+
+
+def test_ruff_bans_issue_masked_text_outside_the_masking_package(tmp_path: Path) -> None:
+    code = "from kb_core.masking import issue_masked_text\n\nissue_masked_text('x')\n"
+    offender = REPO / "reply_assistant_probe_tid251.py"
+    try:
+        offender.write_text(code, encoding="utf-8")
+        done = subprocess.run(
+            [sys.executable, "-m", "ruff", "check", "--no-cache", "--select", "TID251",
+             str(offender)],
+            cwd=REPO, capture_output=True, text=True, check=False,
+        )  # fmt: skip
+    finally:
+        offender.unlink(missing_ok=True)
+    assert done.returncode == 1 and "TID251" in done.stdout, done.stdout + done.stderr

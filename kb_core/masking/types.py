@@ -1,5 +1,6 @@
 """MaskedText type, the `Masker` protocol and the default masker."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import NoReturn, Protocol, runtime_checkable
 
@@ -35,11 +36,29 @@ class MaskedText:
 
 
 def issue_masked_text(text: str) -> MaskedText:
-    """The only way to create a MaskedText; for masker implementations and test fakes."""
+    """The only way to create a MaskedText; for masker implementations and test fakes.
+
+    Code outside `kb_core.masking` and the tests must not call it (ruff TID251 bans it there);
+    use a masker, and `join_masked` to put masked parts together.
+    """
     masked = object.__new__(MaskedText)
     object.__setattr__(masked, "text", text)
     object.__setattr__(masked, "_token", _TOKEN)
     return masked
+
+
+def join_masked(sep: str, parts: Sequence[MaskedText]) -> MaskedText:
+    """Masked parts joined into one, for a prompt made of several (subject, messages, comment).
+
+    `sep` must hold no letters or digits ("\\n\\n", "\\n---\\n"), so nothing unmasked can come in
+    through it; mask a label such as "Client:" with the session and pass it as a part instead.
+    """
+    if any(c.isalnum() for c in sep):
+        raise ValueError("join_masked: the separator must hold no letters or digits")
+    for part in parts:
+        if not isinstance(part, MaskedText):
+            raise TypeError("join_masked takes MaskedText parts only")
+    return issue_masked_text(sep.join(part.text for part in parts))
 
 
 @runtime_checkable

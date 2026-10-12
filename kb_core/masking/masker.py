@@ -11,15 +11,18 @@ The allow-list (module names, guide headings, UI labels) exempts layers 2 to 5. 
 layer 4 that runs into an allow-listed term is cut back to the words outside it. Layer 1 is
 always masked, with one exception: a one-word known person or company that the allow-list covers
 ("Payroll", "HR") is left alone, or a contact with that name would hide the product term
-everywhere. A multi-word known value is never exempt.
+everywhere. A multi-word known value is never exempt, and a single-word term that only the guides
+give never exempts or cuts a name (see `allowlist`).
 
-Before `resolve` picks the winners, three rules keep one detection from hiding or tearing another
-(`resolve` keeps one of two overlapping spans and drops the other whole): a name the model found is
-cut back so it touches no other detection or literal placeholder; overlapping spans of one kind,
-from any layers, become their union ("Nimal Silva" is masked whole when only "Nimal" is a known
-name); and a known person or company inside a longer detection of another kind (an e-mail address
-on a company's domain, a date of birth written with a month that is also a name) steps aside, so
-that detection is masked whole.
+Overlaps are settled group by group (`_resolve`): the lower layer wins, then the longer span, then
+the earlier one, and the loser keeps the part nothing else covers, so no detected digit or letter
+is left in clear. Before that, three rules keep one detection from hiding or tearing another: a
+name the model found is cut back so it touches no other detection or literal placeholder
+(`_cut_back`); overlapping spans of one kind, from any layers, become their union ("Nimal Silva"
+is masked whole when only "Nimal" is a known name; `_merge_overlapping`); and a known person or
+company inside a longer detection of another kind (an e-mail address on a company's domain, a date
+of birth written with a month that is also a name) steps aside, so that detection is masked whole
+(`_settle`).
 """
 
 import logging
@@ -35,6 +38,7 @@ import psycopg
 
 from kb_core.config import Settings, get_settings
 from kb_core.masking.allowlist import Allowlist, file_terms, guide_terms
+from kb_core.masking.client_patterns import ClientPatternsError
 from kb_core.masking.client_patterns import find as find_client_patterns
 from kb_core.masking.client_patterns import load as load_client_patterns
 from kb_core.masking.engine import KINDS, PLACEHOLDER_RE, Kind, Numbering, Span
@@ -169,9 +173,9 @@ def _winners(
 ) -> list[Span]:
     """The spans to mask: the lower layer wins, then the longer span, then the earlier one.
 
-    Unlike `engine.resolve`, a span that loses to a winner on a partial overlap, or touches a
-    literal placeholder, is not dropped whole: the part nothing else covers is kept (cut to its
-    words), so no digit or letter of it is left in clear.
+    A span that loses to a winner on a partial overlap, or touches a literal placeholder, is not
+    dropped whole: the part nothing else covers is kept (cut to its words), so no digit or letter
+    of it is left in clear.
     """
     blocked = _Ranges(placeholders)
     kept: list[Span] = []
@@ -232,7 +236,7 @@ def _cut_back(text: str, spans: list[Span]) -> list[Span]:
     """Cut every name the model found back so it touches no other detection or placeholder.
 
     Presidio often runs a name on into the next word ("Kamal Fernando\nDOB"). Left as it is, that
-    span would overlap the date of birth, and one of the two would be dropped whole by `resolve`.
+    span would overlap the date of birth and tear it, or lose to it and leave its own part over.
     """
     blocked = _Ranges(
         [(s.start, s.end) for s in spans if s.kind != "PERSON"]
@@ -250,8 +254,8 @@ def _cut_back(text: str, spans: list[Span]) -> list[Span]:
 def _merge_overlapping(spans: list[Span]) -> list[Span]:
     """Overlapping spans of one kind, from any layers, become one: their union, lowest layer.
 
-    A name seen by two detectors, "204560 USD" and "USD 1,200.50" side by side: `resolve` would
-    keep one of two overlapping spans and drop the other whole, leaving its own part in clear.
+    A name seen by two detectors, "204560 USD" and "USD 1,200.50" side by side: one span of the
+    kind, so its numbering and its mapping value are those of the whole value.
     """
     merged: list[Span] = []
     for span in sorted(spans, key=lambda s: (s.kind, s.start, s.end)):
@@ -283,7 +287,7 @@ def _without_function_words(text: str, span: Span) -> Span | None:
 
 
 def _replace(text: str, spans: Sequence[Span], placeholders: Sequence[str]) -> str:
-    """`text` with each span (sorted and apart, from `resolve`) swapped for its placeholder."""
+    """`text` with each span (sorted and apart, from `_resolve`) swapped for its placeholder."""
     parts = []
     cursor = 0
     for span, placeholder in zip(spans, placeholders, strict=True):
@@ -622,7 +626,7 @@ _cache_lock = threading.Lock()
 def _client_patterns_for(settings: Settings) -> dict[int, tuple[re.Pattern[str], ...]]:
     path = settings.masking_client_patterns_file
     if path is not None and not path.is_file():
-        raise ValueError(
+        raise ClientPatternsError(
             "MASKING_CLIENT_PATTERNS_FILE is set but the file does not exist; "
             "fix the setting or remove it."
         )
