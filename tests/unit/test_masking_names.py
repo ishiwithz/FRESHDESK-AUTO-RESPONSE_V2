@@ -240,6 +240,37 @@ def test_a_label_that_names_no_person(text: str) -> None:
     assert rule(text) == []
 
 
+# the label rule with text before the label, and a name that stops before product words
+# (final re-review, M3 gap)
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        (".Payslip EMPLOYEE: TISSA KARUNARATNE", "TISSA KARUNARATNE"),
+        ("Please update Employee Name: NIMAL KODITUWAKKU today", "NIMAL KODITUWAKKU"),
+        ("Payslip of Requester: Kasun Perera", "Kasun Perera"),
+        ("EMPLOYEE: TISSA KARUNARATNE Net Pay 85,000", "TISSA KARUNARATNE"),
+        ("Name: Kasun Perera Basic Salary", "Kasun Perera"),
+        ("Employee: Kasun Annual Leave 14.5 days", "Kasun"),
+        ("Name: Kasun, Perera", "Kasun"),
+    ],
+)
+def test_a_label_name_with_text_around_it(text: str, name: str) -> None:
+    assert rule(text) == [name]
+
+
+def test_a_label_name_stops_before_an_allow_listed_term() -> None:
+    text = "Employee: Kasun Leave Entry"
+    terms = Allowlist.from_terms(["Leave Entry"])
+    assert [text[s.start : s.end] for s in names.salutations(text, terms)] == ["Kasun"]
+
+
+@pytest.mark.parametrize("text", ["Payslip Shift Name: Morning Shift", "Company Name: Acme"])
+def test_a_bare_name_label_after_a_word_names_no_person(text: str) -> None:
+    assert rule(text) == []
+
+
 # no name runs over a line break (final review I1)
 
 

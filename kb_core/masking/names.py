@@ -183,9 +183,16 @@ _LINE_REST = re.compile(rf"{_B}*(?:\r?\n|$)")
 _INITIAL = r"[A-ZÀ-ÖØ-Þ]\."
 _LABEL_NAME = rf"(?:{_WORD}|{_INITIAL})(?:{_B}*(?:{_WORD}|{_INITIAL})){{0,3}}"
 _LABELLED = re.compile(
-    rf"(?<![\w-])(?i:(?:(?:employee|emp|staff|full|first|last|given|requester){_B}+)?name"
-    rf"|employee|requester){_B}*:{_B}*(?P<name>{_LABEL_NAME})"
+    rf"(?<![\w-])(?P<label>(?i:(?:(?:employee|emp|staff|full|first|last|given|requester){_B}+)?name"
+    rf"|employee|requester)){_B}*:{_B}*(?P<name>{_LABEL_NAME})"
 )
+# Words that end a name after a label: what follows it on a payslip line ("TISSA KARUNARATNE Net
+# Pay 85,000", "Kasun Annual Leave 14.5 days").
+_LABEL_NAME_STOP = frozenset(
+    {"net", "gross", "basic", "pay", "salary", "allowance", "fixed", "annual", "casual", "medical",
+     "leave", "balance", "days", "hours", "emp", "employee", "no", "id", "code", "dob", "nic",
+     "tel", "mobile", "phone", "email", "epf", "etf", "department", "designation", "total"}
+)  # fmt: skip
 _BREAK = re.compile(r"[\r\n\t|]+")
 
 
@@ -285,18 +292,36 @@ def _closing_names(text: str) -> Iterable[Span]:
 _WORD_BEFORE = re.compile(rf"[^\W\d_]{_BLANKS}*$")
 
 
-def _labelled_names(text: str) -> Iterable[Span]:
-    """Names after "Name:", "Employee:", "Employee Name:" or "Requester:" (not "Shift Name:")."""
+def _labelled_names(text: str, terms: Allowlist | None) -> Iterable[Span]:
+    """Names after "Name:", "Employee:", "Employee Name:" or "Requester:" (not "Shift Name:").
+
+    Other text may stand before the label (".Payslip EMPLOYEE: TISSA ..."), but a bare "Name:"
+    right after a word is that word's name ("Shift Name:", "Company Name:"). The name stops
+    before a payslip word ("Net Pay", "Basic Salary", "Annual Leave") or an allow-list term
+    (final re-review, M3 gap).
+    """
     for m in _LABELLED.finditer(text):
         line_start = text.rfind("\n", 0, m.start()) + 1
-        if not _WORD_BEFORE.search(text, line_start, m.start()):
-            yield Span(m.start("name"), m.end("name"), KIND, LAYER)
+        bare = " ".join(m.group("label").split()).casefold() == "name"
+        if bare and _WORD_BEFORE.search(text, line_start, m.start()):
+            continue
+        words = list(_NON_BLANK.finditer(text, m.start("name"), m.end("name")))
+        kept = 0
+        while kept < len(words):
+            word = words[kept]
+            if word.group().casefold().strip(".") in _LABEL_NAME_STOP or _is_term(
+                terms, text, word.start(), word.end()
+            ):
+                break
+            kept += 1
+        if kept:
+            yield Span(words[0].start(), words[kept - 1].end(), KIND, LAYER)
 
 
-def salutations(text: str) -> list[Span]:
+def salutations(text: str, terms: Allowlist | None = None) -> list[Span]:
     """Names after a greeting, a closing or a label; needs no model."""
     return _without_non_names(
-        text, (*_greeting_names(text), *_closing_names(text), *_labelled_names(text))
+        text, (*_greeting_names(text), *_closing_names(text), *_labelled_names(text, terms))
     )
 
 
@@ -533,5 +558,7 @@ def find(text: str, terms: Allowlist | None = None) -> list[Span]:
     """
     if not text.strip():
         return []
-    spans = set(_model_names(text)) | set(salutations(text)) | set(unknown_words(text, terms))
+    spans = (
+        set(_model_names(text)) | set(salutations(text, terms)) | set(unknown_words(text, terms))
+    )
     return _merged(_extended(text, span, terms) for span in _merged(spans))
