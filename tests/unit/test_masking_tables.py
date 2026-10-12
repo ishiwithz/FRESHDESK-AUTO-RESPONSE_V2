@@ -1,6 +1,8 @@
 """Tables pasted into tickets: Excel rows (tabs), Markdown rows (pipes), space-aligned columns and
 one cell per line under a header block (final review C1). Synthetic values only."""
 
+import time
+
 import pytest
 
 from kb_core.masking import tables
@@ -222,6 +224,14 @@ def test_two_columns_of_labels_and_values_are_read_row_by_row(text: str) -> None
     assert not any(value in ("Basic Salary", "Emp No") for _, value in found)
     if "1045" in text:
         assert ("EMPLOYEE_ID", "1045") in found
+
+
+def test_many_short_header_like_lines_are_scanned_in_linear_time() -> None:
+    words = ["Leave", "Apply", "Employee", "Salary", "Name", "Manager", "Click Save", "Payroll"]
+    text = "\n".join(words[(i * 7 + i // 3) % len(words)] for i in range(8000))
+    start = time.process_time()  # CPU time: a busy machine must not fail the test
+    tables.find(text)
+    assert time.process_time() - start < 2
 
 
 def test_a_header_that_names_no_person_masks_no_words() -> None:

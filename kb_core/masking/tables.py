@@ -39,6 +39,7 @@ logged.
 
 import re
 from dataclasses import dataclass, replace
+from functools import lru_cache
 
 from kb_core.masking.engine import Kind, Span
 from kb_core.masking.patterns._text import normalise
@@ -167,6 +168,7 @@ class _Column:
 _NO_COLUMN = _Column()
 
 
+@lru_cache(maxsize=4096)  # pure: a table scan asks about the same few headers again and again
 def _column(header: str) -> _Column:
     label = header.strip(" :*_`#").strip()
     return _Column(
@@ -424,20 +426,31 @@ def _fits(value: str, column: _Column) -> bool:
     return True
 
 
-def _valid_rows(cells: list[_Cell], columns: list[_Column]) -> int:
-    """How many rows from the first fit the typed columns (a short last row counts)."""
+def _valid_rows(cells: list[_Cell], start: int, stop: int, columns: list[_Column]) -> int:
+    """How many rows of cells[start:stop] from the first fit the typed columns (a short last row
+    counts). Only the rows it reads are looked at, so a long run of lines costs nothing."""
     width = len(columns)
     rows = 0
-    for first in range(0, len(cells), width):
-        row = cells[first : first + width]
+    for first in range(start, stop, width):
+        row = cells[first : min(first + width, stop)]
         if not all(_fits(c.text, columns[k]) for k, c in enumerate(row) if columns[k].typed):
             break
         rows += 1
     return rows
 
 
+def _run_ends(cells: list[_Cell]) -> list[int]:
+    """For each line, where the run of cell lines that starts there ends (one pass, from the
+    back), so finding the values under a header block never rescans the text."""
+    ends = [len(cells)] * (len(cells) + 1)
+    for k in range(len(cells) - 1, -1, -1):
+        ends[k] = ends[k + 1] if _is_cell_line(cells[k].text) else k
+    return ends
+
+
 def _stacked(text: str, lines: list[tuple[int, int]]) -> list[Span]:
     cells = [_cell(text, a, b) for a, b in lines]
+    run_ends = _run_ends(cells)
     spans: list[Span] = []
     i = 0
     while i < len(cells):
@@ -447,7 +460,7 @@ def _stacked(text: str, lines: list[tuple[int, int]]) -> list[Span]:
         top = i
         while i < len(cells) and i - top < _MAX_HEADER_LINES and _is_header_line(cells[i].text):
             i += 1
-        layout = _best_layout(cells, top, i)
+        layout = _best_layout(cells, top, i, run_ends)
         if layout is None:
             continue
         first, columns, used = layout
@@ -461,7 +474,7 @@ def _stacked(text: str, lines: list[tuple[int, int]]) -> list[Span]:
 
 
 def _best_layout(
-    cells: list[_Cell], top: int, bottom: int
+    cells: list[_Cell], top: int, bottom: int, run_ends: list[int]
 ) -> tuple[int, list[_Column], int] | None:
     """(first value line, columns, value lines) of the header block in [top, bottom) that fits best.
 
@@ -470,17 +483,14 @@ def _best_layout(
     """
     best: tuple[tuple[int, int, int], int, list[_Column], int] | None = None
     for end in range(bottom, top + 1, -1):
-        stop = end
-        while stop < len(cells) and _is_cell_line(cells[stop].text):
-            stop += 1
-        values = cells[end:stop]
+        stop = run_ends[end]
         for start in range(top, end - 1):
             columns = _columns([c.text for c in cells[start:end]])
             typed = sum(c.typed for c in columns)
-            if typed < 2 or len(values) < len(columns):
+            if typed < 2 or stop - end < len(columns):
                 continue
-            rows = _valid_rows(values, columns)
-            used = min(rows * len(columns), len(values))  # a short last row ends the table
+            rows = _valid_rows(cells, end, stop, columns)
+            used = min(rows * len(columns), stop - end)  # a short last row ends the table
             if rows and (best is None or (typed, rows, len(columns)) > best[0]):
                 best = ((typed, rows, len(columns)), end, columns, used)
     return None if best is None else best[1:]
