@@ -9,7 +9,8 @@ Three detectors feed this layer:
   straight after "Hi", "Hello", "Dear", "Thanks", "Thank you" or "Attn:"; on the line after a
   closing ("Regards", "Thanks & Regards", "Kind regards", "Best", "Cheers", "Sincerely", "Yours
   faithfully", "Rgds", "BR", ...; the comma is optional and one blank line may come first), unless
-  that line is only a title or a team ("HR Manager", "Payroll Team"); and one to four capitalised
+  that line is only a title or a team ("HR Manager", "Payroll Team"), or the name does not end its
+  line after a closing with no comma or with a blank line; and one to four capitalised
   or ALL-CAPS words after a label ("Name:", "Employee:", "Employee Name:", "Requester:");
 * a backstop takes a run of one to three capitalised words that the model's own vocabulary has
   never seen ("Thusitha Hettiarachchi"): Presidio misses a third of such names in running text,
@@ -120,6 +121,12 @@ _NOT_NAMES = frozenset(
         "epf",
         "etf",
         "ext",
+        # Mail header words of a quoted thread: "Sent: Monday", "Subject: ...".
+        "sent",
+        "subject",
+        "cc",
+        "bcc",
+        "date",
     }
 )
 # Words that start a job title or a team, on the line under a name or after a closing.
@@ -168,9 +175,11 @@ _CLOSING_WORDS = (
 )
 # The closing alone on its line (comma optional), at most one blank line, then the name.
 _CLOSING = re.compile(
-    rf"^{_B}*(?i:{_CLOSING_WORDS}){_B}*[,.!]?{_B}*\r?\n(?:{_B}*\r?\n)?{_B}*(?P<name>{_NAME})",
+    rf"^{_B}*(?i:{_CLOSING_WORDS}){_B}*(?P<mark>[,.!]?){_B}*\r?\n(?P<blank>{_B}*\r?\n)?{_B}*"
+    rf"(?P<name>{_NAME})",
     re.MULTILINE,
 )
+_LINE_REST = re.compile(rf"{_B}*(?:\r?\n|$)")
 _INITIAL = r"[A-ZÀ-ÖØ-Þ]\."
 _LABEL_NAME = rf"(?:{_WORD}|{_INITIAL})(?:{_B}*(?:{_WORD}|{_INITIAL})){{0,3}}"
 _LABELLED = re.compile(
@@ -256,10 +265,21 @@ def _is_title(token: str) -> bool:
 
 
 def _closing_names(text: str) -> Iterable[Span]:
-    """The name on the line after a closing, unless that line is a title or a team."""
+    """The name on the line after a closing, unless that line is a title or a team.
+
+    The name never starts with a stop, greeting or closing word ("We", "On Mon", "Sent"); after a
+    closing with no comma, or with a blank line after it, the name must also end its line, or the
+    first words of the next paragraph would be taken ("Thanks.\\n\\nAttendance Sync failed";
+    final re-review NB-4).
+    """
     for m in _CLOSING.finditer(text):
-        if not _is_title(m.group("name")):
-            yield Span(m.start("name"), m.end("name"), KIND, LAYER)
+        name = m.group("name")
+        if _is_title(name) or not is_name_word(name.split()[0]):
+            continue
+        signed = m.group("mark") == "," and m.group("blank") is None
+        if not signed and not _LINE_REST.match(text, m.end("name")):
+            continue
+        yield Span(m.start("name"), m.end("name"), KIND, LAYER)
 
 
 _WORD_BEFORE = re.compile(rf"[^\W\d_]{_BLANKS}*$")

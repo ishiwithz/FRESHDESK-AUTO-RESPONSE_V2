@@ -169,6 +169,51 @@ def test_a_closing_over_a_title_or_a_team_has_no_name(text: str) -> None:
     assert rule(text) == []
 
 
+# a closing with no comma, or a blank line after it, takes only a name that ends its line, and
+# never a stop, greeting or closing word (final re-review NB-4)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Thanks.\n\nCould you also check the leave balance?",
+        "Thanks!\n\nWe tried again today and it failed.",
+        "Thanks\n\nAlso Payroll Report shows nothing.",
+        "Regards\n\nLeave Entry is still blank.",
+        "Best\n\nIs there any update on this?",
+        "Cheers\nSalary Advance is missing",
+        "Thank you\n\nKindly Approve the request.",
+        "Thanks.\n\nAttendance Sync failed again.",
+        "Thanks a lot.\n\nMonday Morning the report failed.",
+        "Please check.\nThanks\n\nOn Mon, 6 Oct 2026 at 10:15, Kasun Wickramage wrote:\n> Hi team",
+        "Thanks\n\nSent from my iPhone",
+        "Thanks.\n\nThe Nopay report still shows the old value.",
+        "Regards\nHR Department\nAcme Lanka",
+        "Best Regards\n\nFrom: Kasun Wickramage\nSent: Monday",
+        "Thank you!\n\nAttendance Sync is fixed now. Attendance Sync works.",
+        "Cheers\n\nMonday Payroll Run failed again.",
+        "Thanks,\nThe report is fine now.",
+        "Regards,\nMonday Payroll",
+    ],
+)
+def test_a_closing_does_not_take_the_next_paragraph(text: str) -> None:
+    assert list(names._closing_names(text)) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Regards,\nKasun Perera, HR", "Kasun Perera"),
+        ("Best Regards\nRuwan Kumara", "Ruwan Kumara"),
+        ("Thanks\n\nNimesh Fernando\nHR Officer", "Nimesh Fernando"),
+        ("Regards,\n\nPradeep Kumara", "Pradeep Kumara"),
+        ("Thank you.\nHiruni Abeykoon  ", "Hiruni Abeykoon"),
+    ],
+)
+def test_a_signed_closing_still_gives_its_name(text: str, name: str) -> None:
+    assert [text[s.start : s.end] for s in names._closing_names(text)] == [name]
+
+
 # a name after a label (final review M3)
 
 
@@ -410,6 +455,13 @@ def model_says(monkeypatch: pytest.MonkeyPatch, *ranges: tuple[int, int]) -> Non
 def test_a_model_span_of_only_stop_words_is_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
     model_says(monkeypatch, (0, 9), (11, 17))  # "Sir/Madam" and "Nimala"
     assert names.find("Sir/Madam, Nimala wrote") == [Span(11, 17, "PERSON", 4)]
+
+
+@pytest.mark.parametrize("word", ["Sent", "Subject", "Cc", "Date"])
+def test_a_mail_header_word_is_not_a_name(monkeypatch: pytest.MonkeyPatch, word: str) -> None:
+    text = f"{word}: Monday"
+    model_says(monkeypatch, (0, len(word)))
+    assert names.find(text) == []
 
 
 def test_a_model_span_inside_to_whom_it_may_concern_is_dropped(
