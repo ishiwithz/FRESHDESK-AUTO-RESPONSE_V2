@@ -504,19 +504,25 @@ class MaskSession:
         """
         new = False
         for span in spans:
-            if span.kind == "PERSON" and span.layer == _NAME_LAYER and self._learnable(text, span):
-                name = " ".join(text[span.start : span.end].split())
-                if " " in name and name not in self._learned:
-                    self._learned.append(name)
-                    new = True
+            if span.kind == "PERSON" and span.layer == _NAME_LAYER:
+                for name in self._name_runs(text, span):
+                    if name not in self._learned:
+                        self._learned.append(name)
+                        new = True
         return new
 
-    def _learnable(self, text: str, span: Span) -> bool:
-        return all(
-            is_name_word(token.group())
-            and not self._allowlist.holds_term(text, token.start(), token.end())
-            for token in _TOKEN.finditer(text, span.start, span.end)
-        )
+    def _name_runs(self, text: str, span: Span) -> list[str]:
+        """The runs of two or more words in a span that each could be a name's: "Pradeep
+        Kumarasiri" of a model span "Leave of Pradeep Kumarasiri"; nothing of "The Nopay"."""
+        runs: list[list[str]] = [[]]
+        for token in _TOKEN.finditer(text, span.start, span.end):
+            if is_name_word(token.group()) and not self._allowlist.holds_term(
+                text, token.start(), token.end()
+            ):
+                runs[-1].append(token.group())
+            elif runs[-1]:
+                runs.append([])
+        return [" ".join(run) for run in runs if len(run) > 1]
 
     def _session_names(self) -> frozenset[str]:
         """The words of the requester's and agents' names and of the names learned so far."""

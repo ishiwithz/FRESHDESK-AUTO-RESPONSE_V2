@@ -934,6 +934,19 @@ def test_a_phrase_that_is_no_name_is_not_learned(
     assert phrase in s.mask(later).text
 
 
+def test_the_name_words_of_a_span_with_other_words_are_still_learned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # the model took "Leave of Pradeep Kumarasiri" whole; "of" is no name word, but the run
+    # "Pradeep Kumarasiri" is still remembered, so the later "Pradeep" is masked
+    text = "Leave of Pradeep Kumarasiri is pending. Pradeep - please check."
+    monkeypatch.setattr(
+        "kb_core.masking.masker.find_names", lambda t, *_: [Span(0, 27, "PERSON", 4)]
+    )
+    out = PiiMasker(Allowlist.from_terms([])).mask(text).text
+    assert "Pradeep" not in out and "Kumarasiri" not in out, out
+
+
 def test_a_hand_kept_single_word_term_still_exempts_a_name(masker: PiiMasker) -> None:
     assert masker.mask("Hasitha says the Timesheet fails").text == (
         "<PERSON_1> says the Timesheet fails"

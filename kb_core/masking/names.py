@@ -183,7 +183,7 @@ _LINE_REST = re.compile(rf"{_B}*(?:\r?\n|$)")
 _INITIAL = r"[A-ZÀ-ÖØ-Þ]\."
 _LABEL_NAME = rf"(?:{_WORD}|{_INITIAL})(?:{_B}*(?:{_WORD}|{_INITIAL})){{0,3}}"
 _LABELLED = re.compile(
-    rf"(?<![\w-])(?P<label>(?i:(?:(?:employee|emp|staff|full|first|last|given|requester){_B}+)?name"
+    rf"(?<!\w)(?P<label>(?i:(?:(?:employee|emp|staff|full|first|last|given|requester){_B}+)?name"
     rf"|employee|requester)){_B}*:{_B}*(?P<name>{_LABEL_NAME})"
 )
 # Words that end a name after a label: what follows it on a payslip line ("TISSA KARUNARATNE Net
@@ -289,7 +289,7 @@ def _closing_names(text: str) -> Iterable[Span]:
         yield Span(m.start("name"), m.end("name"), KIND, LAYER)
 
 
-_WORD_BEFORE = re.compile(rf"[^\W\d_]{_BLANKS}*$")
+_WORD_BEFORE = re.compile(rf"[^\W\d_](?:{_BLANKS}|-)*$")  # "Shift Name:", "File-Name:"
 
 
 def _labelled_names(text: str, terms: Allowlist | None) -> Iterable[Span]:

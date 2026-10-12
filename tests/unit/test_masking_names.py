@@ -266,7 +266,21 @@ def test_a_label_name_stops_before_an_allow_listed_term() -> None:
     assert [text[s.start : s.end] for s in names.salutations(text, terms)] == ["Kasun"]
 
 
-@pytest.mark.parametrize("text", ["Payslip Shift Name: Morning Shift", "Company Name: Acme"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Thanks In Advance-EMPLOYEE: TISSA KARUNARATNE, 077",
+        "OT Hours-EMPLOYEE: TISSA KARUNARATNE ",
+        "Payslip/Employee Name: TISSA KARUNARATNE",
+    ],
+)
+def test_a_label_glued_to_the_text_before_it(text: str) -> None:
+    assert rule(text) == ["TISSA KARUNARATNE"]
+
+
+@pytest.mark.parametrize(
+    "text", ["Payslip Shift Name: Morning Shift", "Company Name: Acme", "File-Name: Payslip"]
+)
 def test_a_bare_name_label_after_a_word_names_no_person(text: str) -> None:
     assert rule(text) == []
 
