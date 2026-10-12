@@ -53,6 +53,15 @@
   details { margin-top:14px; }
   pre.masked { white-space:pre-wrap; background:#f3f4f6; padding:10px; border-radius:6px; font-size:13px; }
   .empty { color:var(--muted); padding:40px; text-align:center; }
+  details.demo { border-bottom:1px solid var(--line); padding:10px 16px; margin:0; background:#fbfcfe; }
+  details.demo summary { cursor:pointer; font-weight:600; color:var(--accent); }
+  details.demo label { display:block; font-size:13px; color:var(--muted); margin-top:10px; }
+  details.demo input[type=text], details.demo input[type=email], details.demo textarea { display:block; width:100%; margin-top:4px; color:var(--ink); }
+  details.demo input[type=file] { display:block; margin-top:4px; }
+  details.demo textarea { min-height:140px; }
+  details.demo .hint { font-size:12px; color:var(--muted); margin:4px 0 0; }
+  .pill.demo { background:#f3e8fd; color:#6a2c9e; }
+  .pill.approved_demo { background:#e3f3ea; color:var(--ok); }
   @media (max-width: 1000px) { main { grid-template-columns: 1fr; } .cols { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -73,7 +82,7 @@
   </form>
   <div class="counters">
     <b>{{ counters.tickets }}</b> tickets · <b>{{ counters.drafted }}</b> drafted ·
-    <b>{{ counters.posted }}</b> posted · <b>{{ counters.rejected }}</b> rejected ·
+    <b>{{ counters.posted }}</b> posted ·{% if counters.approved_demo %} <b>{{ counters.approved_demo }}</b> demo approved ·{% endif %} <b>{{ counters.rejected }}</b> rejected ·
     <b>{{ counters.waiting }}</b> waiting on client ·
     avg cost/draft <b>{% if counters.avg_cost is not none %}${{ '%.4f' % counters.avg_cost }}{% else %}–{% endif %}</b>
   </div>
@@ -83,20 +92,34 @@
 {% if company_error %}<div class="banner error">Company list: {{ company_error }}</div>{% endif %}
 <main>
   <nav>
+    <details class="demo" {% if not tickets %}open{% endif %}>
+      <summary>＋ Demo ticket</summary>
+      <form method="post" action="/demo" enctype="multipart/form-data">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label>Title<input type="text" name="subject" maxlength="300" placeholder="e.g. Leave balance not showing"></label>
+        <label>Description<textarea name="description" required placeholder="Write the ticket as the client would."></textarea></label>
+        <label>Requester name (optional)<input type="text" name="requester_name" maxlength="120"></label>
+        <label>Requester e-mail (optional)<input type="email" name="requester_email" maxlength="200"></label>
+        <label>Attachments (optional)<input type="file" name="files" multiple></label>
+        <p class="hint">Attachments are listed only. They are not read or sent to the AI model, like on real tickets.
+          The ticket is masked, then drafted from the guides. It is never posted to Freshdesk.</p>
+        <p style="margin:10px 0 0"><button {% if busy %}disabled{% endif %}>Generate reply</button></p>
+      </form>
+    </details>
     {% for v in tickets %}
       <a href="/?ticket={{ v.t.id }}" class="{% if selected and selected.t.id == v.t.id %}sel{% endif %}">
-        <div class="num">#{{ v.t.id }} · {{ v.t.status_name }}</div>
+        <div class="num">{% if v.t.demo %}<span class="pill demo">Demo</span>{% else %}#{{ v.t.id }} · {{ v.t.status_name }}{% endif %}</div>
         <div>{{ v.subject }}</div>
         <span class="pill {{ v.t.state }}">{{ v.label }}{% if v.t.state == 'ready' and v.t.latest %} ({{ v.t.latest.confidence|capitalize }}){% endif %}</span>
       </a>
     {% else %}
-      <div class="empty">No tickets yet. Pick the week and click Fetch.</div>
+      <div class="empty">No tickets yet. Pick the week and click Fetch, or add a demo ticket.</div>
     {% endfor %}
   </nav>
   <section class="detail">
   {% if selected %}
     {% set t = selected.t %}
-    <h2 style="margin-top:0">#{{ t.id }} · {{ selected.subject }} <span class="pill {{ t.state }}">{{ selected.label }}</span></h2>
+    <h2 style="margin-top:0">{% if t.demo %}Demo · {% else %}#{{ t.id }} · {% endif %}{{ selected.subject }} <span class="pill {{ t.state }}">{{ selected.label }}</span></h2>
     {% if t.error %}<div class="banner error" style="border-radius:6px;margin-bottom:12px">{{ t.error }}</div>{% endif %}
     {% if not t.prepared %}<div class="warn">This ticket is not loaded since the page restarted. Click Fetch to load it again.</div>{% endif %}
     <div class="cols">
@@ -105,6 +128,9 @@
         {% for m in selected.messages %}
           <div class="msg {{ m.author }}"><div class="who">{{ m.name or ('Client' if m.author == 'client' else 'Support') }} · {{ m.at.strftime('%Y-%m-%d %H:%M') }} UTC{% if m.attachments %} · {{ m.attachments }} attachment(s), not read{% endif %}</div>{{ m.body }}</div>
         {% endfor %}
+        {% if selected.attachment_names %}
+        <p class="meta">Attachments (not read): {{ selected.attachment_names|join(', ') }}</p>
+        {% endif %}
         {% if t.prepared %}
         <details><summary>Show masked text (what the AI model receives)</summary><pre class="masked">{{ selected.masked }}</pre></details>
         {% endif %}
@@ -141,7 +167,7 @@
           {% if t.state in ('ready', 'post_failed') and t.latest and not t.latest.blocked and t.prepared %}
           <form method="post" action="/tickets/{{ t.id }}/approve" onsubmit="this.querySelector('button').disabled=true">
             <input type="hidden" name="csrf" value="{{ csrf }}">
-            <button>Approve and post as private note</button>
+            <button>{% if t.demo %}Approve (demo, not posted){% else %}Approve and post as private note{% endif %}</button>
           </form>
           {% endif %}
           {% if t.prepared and t.state in ('fetched', 'failed', 'stale') %}

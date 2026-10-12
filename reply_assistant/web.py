@@ -10,7 +10,7 @@ from typing import Annotated, Any
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
@@ -34,6 +34,7 @@ STATE_LABELS = {
     "write_manually": "Write manually",
     "failed": "Draft failed",
     "stale": "Changed — draft again",
+    "approved_demo": "Approved (demo, not posted)",
 }
 RATING_LABELS = {"usable": "Usable as is", "small_edits": "Small edits", "not_usable": "Not usable"}
 
@@ -91,6 +92,7 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
             "messages": prepared.view.messages if prepared else [],
             "masked": "\n\n".join(p.text for p in prepared.parts) if prepared else "",
             "attachments": prepared.view.attachments if prepared else 0,
+            "attachment_names": prepared.view.attachment_names if prepared else (),
             "reply_html": reply_html,
             "notes": session.unmask(latest.notes) if latest and session else "",
             "versions": versions,
@@ -143,6 +145,21 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
         except (DeskError, FreshdeskError) as exc:
             return back(error=str(exc))
         return back()
+
+    @app.post("/demo", dependencies=guarded)
+    def demo(
+        subject: Annotated[str, Form()] = "",
+        description: Annotated[str, Form()] = "",
+        requester_name: Annotated[str, Form()] = "",
+        requester_email: Annotated[str, Form()] = "",
+        files: Annotated[list[UploadFile] | None, File()] = None,
+    ) -> Any:
+        names = tuple(f.filename for f in files or [] if f.filename)  # names only; never read
+        try:
+            ticket_id = desk.add_demo(subject, description, requester_name, requester_email, names)
+        except DeskError as exc:
+            return back(error=str(exc))
+        return back(ticket_id)
 
     @app.post("/draft-all", dependencies=guarded)
     def draft_all() -> Any:

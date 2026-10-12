@@ -36,6 +36,7 @@ class TicketView:
     requester_name: str
     messages: tuple[Message, ...]
     known: KnownValues = field(repr=False)
+    attachment_names: tuple[str, ...] = ()  # demo tickets only; listed, never read
 
     @property
     def status_name(self) -> str:

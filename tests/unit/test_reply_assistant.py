@@ -349,3 +349,50 @@ def test_masked_text_only_reaches_the_ai(settings: Settings, masker: PiiMasker) 
     world.desk.fetch(77, date(2026, 10, 5))
     world.desk.draft_one(1)
     assert all(isinstance(t, MaskedText) for t, _ in world.ai.draft_inputs)
+
+
+def test_a_demo_ticket_is_masked_drafted_and_never_posted(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    world = World(settings, masker)
+    ticket_id = world.desk.add_demo(
+        "Leave balance wrong",
+        "Hi, my leave balance is wrong. Thanks, Tharindu Abeywickrama",
+        "Tharindu Abeywickrama",
+        "tharindu@example.com",
+        ("screen.png",),
+    )
+    ticket = world.desk.tickets[ticket_id]
+    assert ticket_id < 0 and ticket.demo and ticket.state == "ready"
+    sent = world.ai.draft_inputs[0][0].text
+    assert "Tharindu" not in sent and "screen.png" not in sent
+    assert world.desk.approve(ticket_id) is None
+    assert ticket.state == "approved_demo" and world.fd.requests == []
+    stored = (settings.reply_data_dir / "state.json").read_text(encoding="utf-8")
+    assert "Tharindu" not in stored and str(ticket_id) not in stored
+
+
+def test_a_demo_ticket_needs_a_description(settings: Settings, masker: PiiMasker) -> None:
+    with pytest.raises(DeskError):
+        World(settings, masker).desk.add_demo("Title only", "  ")
+
+
+def test_the_demo_form_posts_with_attachments(settings: Settings, masker: PiiMasker) -> None:
+    world = World(settings, masker)
+    client = TestClient(create_app(world.desk, port=8090))
+    token = re.search(r'name="csrf" value="([^"]+)"', client.get("/").text)
+    assert token
+    response = client.post(
+        "/demo",
+        data={
+            "csrf": token[1],
+            "subject": "Payslip",
+            "description": "Payslip is blank. Thanks, Nadeesha Kumarage",
+            "requester_name": "Nadeesha Kumarage",
+        },
+        files=[("files", ("error.png", b"\x89PNG", "image/png"))],
+        follow_redirects=False,
+    )
+    assert response.status_code == 303 and response.headers["location"] == "/?ticket=-1"
+    page = client.get("/?ticket=-1").text
+    assert "error.png" in page and "Approve (demo, not posted)" in page

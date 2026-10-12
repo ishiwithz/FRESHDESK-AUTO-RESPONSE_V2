@@ -22,11 +22,18 @@ from typing import Any, Literal
 from kb_core.ai import AIClient, AIError
 from kb_core.config import Settings
 from kb_core.masking import PiiMasker
+from kb_core.masking.known import KnownValues
 from reply_assistant import drafting
 from reply_assistant.drafting import Draft, Prepared, Searcher
 from reply_assistant.freshdesk import Company, FreshdeskClient, FreshdeskError
 from reply_assistant.markdown import to_html
-from reply_assistant.tickets import Directory, load_ticket, week_ticket_ids
+from reply_assistant.tickets import (
+    Directory,
+    Message,
+    TicketView,
+    load_ticket,
+    week_ticket_ids,
+)
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +53,7 @@ type State = Literal[
     "write_manually",
     "failed",
     "stale",
+    "approved_demo",
 ]
 
 
@@ -68,6 +76,7 @@ class TicketState:
     posted_version: int | None = None
     source_hash: str = ""
     error: str | None = None
+    demo: bool = False  # typed in on the page; never in Freshdesk, never stored
     # memory only, never stored
     prepared: Prepared | None = field(default=None, repr=False)
     warnings: list[tuple[str, str]] = field(default_factory=list, repr=False)
@@ -145,7 +154,7 @@ class Desk:
             data = {
                 "company_id": self.company_id,
                 "week": self.week.isoformat() if self.week else None,
-                "tickets": [t.stored() for t in self.tickets.values()],
+                "tickets": [t.stored() for t in self.tickets.values() if not t.demo],
             }
         tmp = self._state_file.with_suffix(".tmp")
         tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
@@ -236,7 +245,9 @@ class Desk:
             with self._lock:
                 if (self.company_id, self.week) != (company.id, monday):
                     self.tickets = {
-                        k: t for k, t in self.tickets.items() if t.company_id == company.id
+                        k: t
+                        for k, t in self.tickets.items()
+                        if t.company_id == company.id or t.demo
                     }
                 self.company_id, self.week = company.id, monday
             directory = Directory(client)
@@ -247,7 +258,7 @@ class Desk:
                 self._save()
             with self._lock:
                 for ticket_id in [k for k in self.tickets if k not in ids]:
-                    if not self.tickets[ticket_id].drafts:
+                    if not self.tickets[ticket_id].drafts and not self.tickets[ticket_id].demo:
                         del self.tickets[ticket_id]
         finally:
             client.close()
@@ -277,6 +288,56 @@ class Desk:
             ticket.source_hash = prepared.source_hash
             if ticket.latest and ticket.latest.masked_reply:
                 ticket.warnings = drafting.warnings(prepared.session, ticket.latest.masked_reply)
+
+    # ---- demo tickets --------------------------------------------------------------------
+
+    def add_demo(
+        self,
+        subject: str,
+        description: str,
+        requester_name: str = "",
+        requester_email: str = "",
+        attachments: tuple[str, ...] = (),
+    ) -> int:
+        """A ticket typed in on the page, masked and drafted like a Freshdesk one. It has a
+        negative id, stays in memory only and is never posted. Attachments are listed by name
+        and never read or sent to the model."""
+        if not description.strip():
+            raise DeskError("A demo ticket needs a description")
+        with self._lock:
+            ticket_id = min([0, *self.tickets]) - 1
+        view = TicketView(
+            id=ticket_id,
+            company_id=0,
+            subject=subject.strip() or "(no subject)",
+            status=2,
+            created_at=datetime.now(UTC),
+            requester_name=requester_name.strip(),
+            messages=(
+                Message(
+                    author="client",
+                    name=requester_name.strip(),
+                    body=description.strip(),
+                    at=datetime.now(UTC),
+                    attachments=len(attachments),
+                ),
+            ),
+            known=KnownValues(
+                people=tuple(n for n in [requester_name.strip()] if n),
+                emails=tuple(e for e in [requester_email.strip()] if e),
+            ),
+            attachment_names=attachments,
+        )
+
+        def job() -> None:
+            prepared = drafting.prepare(view, self._masker())
+            self._attach(prepared)
+            ticket = self.tickets[ticket_id]
+            ticket.demo = True
+            self._draft_many([ticket])
+
+        self._run(f"Drafting demo ticket {ticket_id}", job)
+        return ticket_id
 
     # ---- draft ---------------------------------------------------------------------------
 
@@ -390,8 +451,9 @@ class Desk:
         reply = ticket.prepared.session.unmask(ticket.latest.masked_reply)
         return f"<p><em>{NOTE_LABEL}</em></p>{to_html(reply)}"
 
-    def approve(self, ticket_id: int) -> int:
-        """Post the latest draft as a private note, once. Returns the note id."""
+    def approve(self, ticket_id: int) -> int | None:
+        """Post the latest draft as a private note, once. Returns the note id; a demo ticket is
+        only marked approved (it is not in Freshdesk) and returns None."""
         ticket = self._ticket(ticket_id)
         with self._lock:
             if ticket.note_id is not None:
@@ -403,6 +465,9 @@ class Desk:
                 raise DeskError(f"Approve is blocked: {draft.blocked if draft else 'no draft'}")
             if ticket.prepared is None:
                 raise DeskError("Fetch again first: the ticket is not loaded since the restart")
+            if ticket.demo:
+                ticket.state, ticket.posted_version = "approved_demo", draft.version
+                return None
             ticket.state = "posting"
         body = self.note_html(ticket)
         client = self._freshdesk()
@@ -435,6 +500,7 @@ class Desk:
             "tickets": len(tickets),
             "drafted": sum(1 for t in tickets if t.drafts),
             "posted": sum(1 for t in tickets if t.state == "posted"),
+            "approved_demo": sum(1 for t in tickets if t.state == "approved_demo"),
             "rejected": sum(t.rejections for t in tickets),
             "waiting": sum(1 for t in tickets if t.state == "waiting_on_client"),
             "avg_cost": sum(costs) / len(costs) if costs else None,
