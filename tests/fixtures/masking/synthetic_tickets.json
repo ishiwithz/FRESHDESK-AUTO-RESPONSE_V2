@@ -427,22 +427,22 @@
     {
       "id": "T15-table-one-cell-per-line",
       "known": {
-        "people": ["Tanvir Hossain", "Nusrat Jahan"],
+        "people": ["Tanvir Hossain", "Nusrat Akhter"],
         "emails": ["tanvir.h@example.com.bd"],
         "phones": ["+8801711555123"],
-        "companies": ["Meghna Knitwear Ltd"]
+        "companies": ["Zorvika Knitwear Ltd"]
       },
       "parts": [
         "Overtime not paid for March",
-        "Hello,\n\nThe overtime of these workers is missing in the March payroll of Meghna Knitwear Ltd. Copied from the report:\n\nEmp No\nName\nOT Amount\n3301\nRafiqul Islam\n4,500.00\n3302\nShirin Akter\n3,750.00\n\nTanvir Hossain",
-        "Dear Tanvir,\n\nThe OT Amount is calculated only after the attendance is approved. Please approve the attendance for March and run the payroll again.\n\nThanks,\nNusrat Jahan",
+        "Hello,\n\nThe overtime of these workers is missing in the March payroll of Zorvika Knitwear Ltd. Copied from the report:\n\nEmp No\nName\nOT Amount\n3301\nRafiqul Islam\n4,500.00\n3302\nShirin Akter\n3,750.00\n\nTanvir Hossain",
+        "Dear Tanvir,\n\nThe OT Amount is calculated only after the attendance is approved. Please approve the attendance for March and run the payroll again.\n\nThanks,\nNusrat Akhter",
         "Done, the attendance is approved now. You can reach me at tanvir.h@example.com.bd."
       ],
       "planted": [
         "Tanvir Hossain",
         "Tanvir",
-        "Nusrat Jahan",
-        "Meghna Knitwear Ltd",
+        "Nusrat Akhter",
+        "Zorvika Knitwear Ltd",
         "tanvir.h@example.com.bd",
         "3301",
         "3302",
@@ -483,11 +483,11 @@
         "people": ["Shehan Liyanage", "Madushi Karunaratne"],
         "emails": ["shehan.l@example.lk"],
         "phones": ["+94713334455"],
-        "companies": ["Lotus Engineering"]
+        "companies": ["Quillon Engineering"]
       },
       "parts": [
         "Leave not approved for two staff",
-        "Hi,\n\nPradeep raised this with me. The leave of Pradeep Kumarasinghe is not approved yet, and the same for Ishara Wijewardena of Lotus Engineering. Pradeep - please confirm the dates.\n\nRegards,\nShehan Liyanage",
+        "Hi,\n\nPradeep raised this with me. The leave of Pradeep Kumarasinghe is not approved yet, and the same for Ishara Wijewardena of Quillon Engineering. Pradeep - please confirm the dates.\n\nRegards,\nShehan Liyanage",
         "Hi Shehan,\n\nThe approver of both requests is on leave. Please ask Ishara to delegate the approval to another approver.\n\nThanks,\nMadushi Karunaratne",
         "@Pradeep pls check. ISHARA confirmed the delegation, and Kumarasinghe saw it too."
       ],
@@ -500,21 +500,21 @@
         "Shehan Liyanage",
         "Shehan",
         "Madushi Karunaratne",
-        "Lotus Engineering"
+        "Quillon Engineering"
       ],
       "keep": ["approver"]
     },
     {
       "id": "T18-closings-of-the-region",
       "known": {
-        "people": ["Lakshan Bandara", "Ruvini Dissanayake"],
+        "people": ["Lakshan Bandara", "Ruvini Gunasena"],
         "emails": ["lakshan.b@example.lk"],
         "phones": ["+94725556677"],
-        "companies": ["Coastline Hotels"]
+        "companies": ["Saltmere Hotels"]
       },
       "parts": [
         "Bonus not visible in ESS",
-        "Hi,\n\nThe bonus for October is not visible in ESS for our staff at Coastline Hotels.\n\nThanks and Regards,\nNimesh Fernando",
+        "Hi,\n\nThe bonus for October is not visible in ESS for our staff at Saltmere Hotels.\n\nThanks and Regards,\nNimesh Fernando",
         "Hi Lakshan,\n\nPlease share a screenshot of the ESS page that shows the bonus.\n\nBest Regards\nRuwan Kumara",
         "Attached the screenshot.\n\nRegards,\n\nPradeep Kumara\n\nB.Rgds,\nHiruni Abeykoon\nHR Team"
       ],
@@ -523,7 +523,7 @@
         "Ruwan Kumara",
         "Pradeep Kumara",
         "Hiruni Abeykoon",
-        "Coastline Hotels"
+        "Saltmere Hotels"
       ],
       "keep": ["ESS", "HR Team"]
     }

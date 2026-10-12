@@ -178,7 +178,7 @@ def test_a_closing_over_a_title_or_a_team_has_no_name(text: str) -> None:
         ("EMPLOYEE: TISSA KARUNARATNE\nDOB: 12/05/1990", "TISSA KARUNARATNE"),
         ("Employee Name: Ruwan Kumara", "Ruwan Kumara"),
         ("Requester: CHATHURA SILVA", "CHATHURA SILVA"),
-        ("employee name:W. M. Dissanayake", "W. M. Dissanayake"),
+        ("employee name:W. M. Herath", "W. M. Herath"),
         ("Full Name: Ruwan Kumara Bandara", "Ruwan Kumara Bandara"),
     ],
 )
