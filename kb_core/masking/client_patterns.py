@@ -2,7 +2,8 @@
 
 The file is JSON shaped `{"42": ["EMP\\d{5}"]}`: the Freshdesk company id, then its regexes. They
 are written by the owner, who knows how each client numbers its staff. A bad file stops the load
-with an error that names the company id and the pattern's position, never the regex text.
+with an error that names the company id and the pattern's position, never the regex text; a file
+that cannot be read or is not UTF-8 stops it with an error that names the file only.
 """
 
 import json
@@ -50,7 +51,15 @@ def load(path: Path | None) -> dict[int, tuple[re.Pattern[str], ...]]:
         log.warning("masking client patterns file not found", extra={"file": path.name})
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        content = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:  # its message quotes the bytes: say what, not which
+        raise ClientPatternsError(f"client patterns file {path} is not UTF-8 text") from None
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        message = f"client patterns file {path} cannot be read ({reason})"
+        raise ClientPatternsError(message) from None
+    try:
+        data = json.loads(content)
     except json.JSONDecodeError as exc:
         raise ClientPatternsError(f"client patterns file is not valid JSON ({exc.msg})") from None
     if not isinstance(data, dict):

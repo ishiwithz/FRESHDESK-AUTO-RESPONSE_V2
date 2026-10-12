@@ -97,3 +97,48 @@ def test_the_error_message_does_not_repeat_the_regex_text(tmp_path: Path) -> Non
 def test_a_malformed_file_is_a_value_error(tmp_path: Path, content: str, message: str) -> None:
     with pytest.raises(ValueError, match=message):
         client_patterns.load(write(tmp_path, content))
+
+
+# a file that cannot be read (final re-review M11 gap)
+
+
+def test_a_file_that_is_not_utf8_is_a_client_patterns_error(tmp_path: Path) -> None:
+    path = tmp_path / "patterns.json"
+    path.write_bytes(b'{"42": ["SECRET\xff\xfePATTERN"]}')
+    with pytest.raises(client_patterns.ClientPatternsError, match="not UTF-8") as caught:
+        client_patterns.load(path)
+    message = str(caught.value)
+    assert str(path) in message
+    assert "SECRET" not in message and "PATTERN" not in message and "0xff" not in message
+
+
+def test_an_unreadable_file_is_a_client_patterns_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = write(tmp_path, '{"42": ["SECRETPATTERN"]}')
+
+    def refuse(self: Path, *args: object, **kwargs: object) -> str:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    with pytest.raises(client_patterns.ClientPatternsError, match="cannot be read") as caught:
+        client_patterns.load(path)
+    message = str(caught.value)
+    assert str(path) in message and "Permission denied" in message
+    assert "SECRETPATTERN" not in message
+
+
+def test_the_masker_build_passes_a_read_error_on_as_client_patterns_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kb_core.config import Settings
+    from kb_core.masking import ClientPatternsError
+    from kb_core.masking.masker import _client_patterns_for
+
+    path = tmp_path / "patterns.json"
+    path.write_bytes(b"\xff\xfe{}")
+    settings = Settings(  # type: ignore[call-arg]
+        _env_file=None, database_url="postgresql://x", masking_client_patterns_file=path
+    )
+    with pytest.raises(ClientPatternsError, match="not UTF-8"):
+        _client_patterns_for(settings)

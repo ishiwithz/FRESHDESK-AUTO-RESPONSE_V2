@@ -417,3 +417,26 @@ def test_search_explains_a_bad_client_patterns_file(
     assert result.exit_code == 2
     assert result.stderr == f"Search cannot load the masking client patterns: {message}\n"
     assert result.stdout == ""
+
+
+def test_search_exits_2_when_the_client_patterns_file_is_not_utf8(
+    wired: Settings, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from kb_core.masking import client_patterns
+
+    monkeypatch.setattr(cli, "connect", Connections(Mock()))
+    path = tmp_path / "patterns.json"
+    path.write_bytes(b'{"42": ["SECRET\xffPATTERN"]}')
+
+    def load_bad_file(*args: Any, **kwargs: Any) -> SearchResult:
+        client_patterns.load(path)
+        raise AssertionError("the load must fail")
+
+    monkeypatch.setattr(cli, "search_kb", load_bad_file)
+
+    result = runner.invoke(cli.app, ["search", "leave balance"])
+
+    assert result.exit_code == 2
+    assert result.stderr.startswith("Search cannot load the masking client patterns: ")
+    assert str(path) in result.stderr and "SECRET" not in result.stderr
+    assert result.stdout == ""
