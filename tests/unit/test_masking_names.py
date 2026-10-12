@@ -287,6 +287,32 @@ def test_the_backstop_skips_code_identifiers(text: str) -> None:
     assert names.unknown_words(text) == []
 
 
+@pytest.mark.parametrize(
+    ("text", "surnames"),
+    [
+        ("DeZoysa approved the leave.", ["DeZoysa"]),
+        ("The payslip of Nirosha DeAlwis is wrong.", ["DeAlwis"]),
+        ("cc: DeZoysa, DeAlwis", ["DeZoysa", "DeAlwis"]),
+    ],
+)
+def test_the_backstop_takes_surnames_with_a_capital_after_a_prefix(
+    text: str, surnames: list[str]
+) -> None:
+    # final re-review NB-6: De, Di, Da, Dos, La, Le, Mc, Mac, Van are surname prefixes
+    found = " ".join(text[s.start : s.end] for s in names.unknown_words(text))
+    assert [s for s in surnames if s not in found] == []
+
+
+@pytest.mark.parametrize("word", ["DeZoysa", "DaSilva", "McAllister", "MacDonald", "VanDort"])
+def test_a_prefixed_surname_is_no_code_identifier(word: str) -> None:
+    assert not names._is_code_word(word)
+
+
+@pytest.mark.parametrize("word", ["LeaveApply", "SqlException", "ParseError", "DataGrid"])
+def test_identifiers_stay_code_identifiers(word: str) -> None:
+    assert names._is_code_word(word)
+
+
 def test_labels_are_not_names() -> None:
     text = "NIC: 901234567V Tel: 0771234567 Mobile: 0771234568"
     found = [text[s.start : s.end] for s in names.find(text)]

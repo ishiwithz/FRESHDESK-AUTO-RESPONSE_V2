@@ -366,9 +366,16 @@ _INNER_CAPITAL = re.compile(r"(?<=[^\W\d_])[A-ZÀ-ÖØ-Þ]")
 _CODE_SUFFIX = re.compile(r"(?:Exception|Error)$")
 
 
+# A surname prefix, then a capitalised rest: "DeZoysa", "McAllister" (final re-review NB-6)
+_PREFIXED_SURNAME = re.compile(r"(?:De|Di|Da|Dos|La|Le|Mc|Mac|Van)[A-ZÀ-ÖØ-Þ][a-zà-öø-ÿ]+")
+
+
 def _is_code_word(word: str) -> bool:
     """An identifier, not a name: a capital inside it after its first two letters, or a name
-    that ends in Exception or Error ("LeaveApply", "SqlException", "ParseError")."""
+    that ends in Exception or Error ("LeaveApply", "SqlException", "ParseError"); a surname
+    prefix and a capitalised rest ("DeZoysa", "McAllister") is a name."""
+    if _PREFIXED_SURNAME.fullmatch(word):
+        return False
     return bool(_INNER_CAPITAL.search(word, 2) or _CODE_SUFFIX.search(word))
 
 
