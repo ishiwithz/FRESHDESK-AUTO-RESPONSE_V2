@@ -12,9 +12,9 @@ readable:
   "Dr", "bin" or "dela") is known on its own, because tickets say "Thanks Nimal" far more often
   than "Thanks Nimal Perera", and so is any run of two or more words of the name on one line
   ("Mark Villanueva" of "Jhun Mark Villanueva"), each word by the single-word rule;
-* a word of a name that is an everyday English word ("May", "Mark", "Grace") counts on its own
-  only right after a greeting or a title ("Hi Mark", "Ms Grace", "@May"); next to another word of
-  the name it is part of a run;
+* a word of a name that is an everyday English word ("May", "Mark", "Grace": the masker uses the
+  hand-kept `everyday_names.txt`) counts on its own only right after a greeting or a title ("Hi
+  Mark", "Ms Grace", "@May"); next to another word of the name it is part of a run;
 * other contacts are matched by their whole name only, never by a word of it;
 * a one-token name joined by "." or "_" ("kasun.perera", Freshdesk's name for a contact made from
   an e-mail address) is also read as its words;

@@ -52,7 +52,7 @@ from kb_core.masking.known import (
 from kb_core.masking.known import find as find_known
 from kb_core.masking.markup import to_plain
 from kb_core.masking.names import find as find_names
-from kb_core.masking.names import is_english_word, is_unknown_word, not_name_words
+from kb_core.masking.names import is_everyday_name, is_unknown_word, not_name_words
 from kb_core.masking.patterns import CATCH_ALL, COMMON
 from kb_core.masking.patterns._text import normalise
 from kb_core.masking.tables import find as find_table_cells
@@ -318,7 +318,7 @@ def _lower_too(word: str) -> bool:
     return is_unknown_word(word.lower())
 
 
-_WORD_RULES = WordRules(lower_too=_lower_too, everyday=is_english_word)
+_WORD_RULES = WordRules(lower_too=_lower_too, everyday=is_everyday_name)
 
 
 @dataclass(frozen=True)

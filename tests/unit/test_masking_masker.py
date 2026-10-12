@@ -740,6 +740,75 @@ def test_other_contacts_are_masked_by_their_full_name_only(masker: PiiMasker) ->
     assert out == "<PERSON_1> wrote about the salary for May."
 
 
+# only the hand-kept everyday words need a greeting (final re-review, Deviation 1)
+
+_ALONE = [
+    "{w} approved the leave yesterday.",
+    "Please ask {w} to check the payslip.",
+    "{w}'s leave is not shown.",
+    "The request was sent by {w} on Monday.",
+    "I spoke to {w} about it.",
+    "Mr. {w} will confirm.",
+    "cc {w}",
+    "{w} - please confirm.",
+]
+
+
+@pytest.mark.parametrize(
+    ("word", "full"),
+    [
+        ("Dias", "Nirosha Dias"),
+        ("Costa", "Ruwan Costa"),
+        ("Pinto", "Ajith Pinto"),
+        ("Islam", "Rafiqul Islam"),
+        ("Saman", "Saman Kumara"),
+        ("Silva", "Kasun Silva"),
+        ("Santos", "Joy Santos"),
+        ("Rhea", "Rhea Santos Villanueva"),
+    ],
+)
+@pytest.mark.parametrize("template", _ALONE)
+def test_a_name_word_off_the_everyday_list_is_masked_alone(
+    masker: PiiMasker, word: str, full: str, template: str
+) -> None:
+    out = masker.session(KnownValues(people=(full,))).mask(template.format(w=word)).text
+    assert not re.search(rf"\b{word}\b", out), out
+
+
+@pytest.mark.parametrize(
+    ("full", "text", "kept"),
+    [
+        ("Rhea May Ocampo", "The salary for May is wrong.", "May"),
+        ("Rhea May Ocampo", "We may check it.", "may"),
+        # (Presidio itself takes "Mark" at the start of a sentence for a name, as it always did)
+        ("Jhun Mark Villanueva", "The Mark Attendance screen is blank.", "Mark"),
+        ("Jhun Mark Villanueva", "I mark it as done.", "mark"),
+        ("Will Torres", "Will you check it?", "Will"),
+        ("Will Torres", "We will check it.", "will"),
+    ],
+)
+def test_an_everyday_word_of_a_name_stays_readable_as_a_word(
+    masker: PiiMasker, full: str, text: str, kept: str
+) -> None:
+    out = masker.session(KnownValues(people=(full,))).mask(text).text
+    assert re.search(rf"\b{kept}\b", out), out
+
+
+@pytest.mark.parametrize(
+    ("full", "text"),
+    [
+        ("Rhea May Ocampo", "Hi May, the leave is wrong."),
+        ("Jhun Mark Villanueva", "Thanks Mark."),
+        ("Will Torres", "Dear Will, please check."),
+    ],
+)
+def test_an_everyday_word_of_a_name_is_masked_after_a_greeting(
+    masker: PiiMasker, full: str, text: str
+) -> None:
+    out = masker.session(KnownValues(people=(full,))).mask(text).text
+    assert full.split()[0] not in out and full.split()[1] not in out, out
+
+
 # a single-word guide term never exempts or cuts a name (rulings R-c, final review I5)
 
 

@@ -1,0 +1,36 @@
+# Everyday English words that are also given names (final re-review, Deviation 1).
+#
+# A word of a requester's or an agent's name that is on this list counts on its own only right
+# after a greeting or a title ("Hi Mark", "Ms Grace", "@May") or next to another word of the same
+# name; anywhere else it is read as the word ("the salary for May", "Mark the attendance", "Will
+# you check it?"). Every other word of their name is masked on its own, everywhere.
+#
+# One word per line, any case. Blank lines and lines starting with # are ignored.
+# Keep the list short: a person called by one of these words alone, with no greeting or title,
+# is left to the name layer. Never add surnames or words that are names first.
+May
+Mark
+Will
+Grace
+Hope
+Joy
+June
+Faith
+Star
+April
+August
+Max
+Grant
+Bill
+Pat
+Rich
+Chase
+Miles
+Dawn
+Sunny
+Rose
+Frank
+Ray
+Rob
+Don
+Art

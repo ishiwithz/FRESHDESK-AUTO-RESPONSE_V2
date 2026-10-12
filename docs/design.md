@@ -308,7 +308,9 @@ Layers, in order:
    that company's other contacts. Exact, whole words; a multi-word value ignores case, a single word
    (a one-word value or a word of a requester's or agent's name) matches as written, Capitalised and
    ALL-CAPS, and in lower case only when the language model has no vector for it, so "May" masks
-   "May" but not "may"; other contacts match by their full name only (decisions 71, 75).
+   "May" but not "may"; a word of their name on the short hand-kept list of everyday words that are
+   also given names (`everyday_names.txt`: May, Mark, Will, Grace, ...) counts on its own only after
+   a greeting or a title; other contacts match by their full name only (decisions 71, 75).
 2. **Patterns, common to every country**: emails; phone numbers in any format (with a country code or
    the trunk 0 and 9 digits or more, or 7 digits or more after a phone label such as "Tel:" or
    "Mobile", decision 70); ID-like codes mixing letters and digits (e.g. `A123456`, `123456789V`);

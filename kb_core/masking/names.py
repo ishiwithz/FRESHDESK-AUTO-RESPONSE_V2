@@ -21,7 +21,8 @@ Three detectors feed this layer:
 Words that follow a greeting but are not people ("Team", "Sir", "All", ...), field labels ("NIC",
 "Tel") and "To whom it may concern" are never reported, whichever detector finds them. The
 detectors only produce `Span`s. The text is never logged, and the model runs on this machine.
-`is_english_word` tells an everyday English word ("May", "Mark") from a name for the other layers.
+`is_everyday_name` tells the other layers which words of a name are also everyday English words
+("May", "Mark"), from the hand-kept `everyday_names.txt`.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ import logging
 import re
 from collections.abc import Iterable
 from functools import cache, lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kb_core.masking.engine import Kind, Span
@@ -313,15 +315,28 @@ def not_name_words() -> frozenset[str]:
     return frozenset(STOP_WORDS) | _NOT_NAMES | _TITLE_WORDS
 
 
-def is_english_word(word: str) -> bool:
-    """Whether a word is an everyday English word ("May", "Mark", "Grace", "Will").
+EVERYDAY_NAMES_FILE = Path(__file__).parent / "everyday_names.txt"
 
-    The word in lower case must have a vector in the model's vocabulary and be listed in the
-    model's English lexicon (lemmatizer index or stop words). A vector alone is not enough: the
-    vocabulary has vectors for most given names and surnames ("perera", "kasun").
+
+@cache
+def everyday_names(path: Path = EVERYDAY_NAMES_FILE) -> frozenset[str]:
+    """The hand-kept everyday words that are also given names, casefolded (one per line)."""
+    words = set()
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        word = line.strip()
+        if word and not word.startswith("#"):
+            words.add(word.casefold())
+    return frozenset(words)
+
+
+def is_everyday_name(word: str) -> bool:
+    """Whether a word of a name is also an everyday English word ("May", "Mark", "Will").
+
+    Only the short hand-kept list in `everyday_names.txt` counts (final re-review, Deviation 1):
+    the model's English lexicon also lists many regional given names and surnames ("Silva",
+    "Dias", "Costa", "Islam"), and its vocabulary has vectors for nearly every name.
     """
-    lower = word.lower()
-    return lower in _lexicon() and _has_vector(lower)
+    return word.casefold() in everyday_names()
 
 
 # A capital right after a letter ("LeaveApply"); not one after "'" or "-" ("D'Silva", "Anne-Marie").

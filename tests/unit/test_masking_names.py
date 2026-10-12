@@ -247,17 +247,30 @@ def test_labels_are_not_names() -> None:
     assert not any(w in f for f in found for w in ("NIC", "Tel", "Mobile"))
 
 
-# everyday English words (rulings R-a)
+# everyday English words that are also given names (rulings R-a, final re-review Deviation 1)
 
 
-@pytest.mark.parametrize("word", ["May", "Mark", "Grace", "Will", "Hope", "June"])
-def test_everyday_words_are_english_words(word: str) -> None:
-    assert names.is_english_word(word)
+@pytest.mark.parametrize(
+    "word", ["May", "Mark", "Grace", "Will", "Hope", "June", "Joy", "Faith", "Star", "april", "ART"]
+)
+def test_everyday_words_on_the_hand_kept_list(word: str) -> None:
+    assert names.is_everyday_name(word)
 
 
-@pytest.mark.parametrize("word", ["Kasun", "Perera", "Nimal", "Pradeep", "Karunaratne"])
-def test_most_given_names_and_surnames_are_not(word: str) -> None:
-    assert not names.is_english_word(word)
+@pytest.mark.parametrize(
+    "word",
+    # regional given names and surnames that the model's English lexicon also lists
+    ["Kasun", "Perera", "Nimal", "Pradeep", "Karunaratne", "Silva", "Dias", "Costa", "Pinto",
+     "Islam", "Saman", "Maria", "Santos", "Rhea", "Lakshmi", "Khan", "Sari"],
+)  # fmt: skip
+def test_names_that_are_not_everyday_words(word: str) -> None:
+    assert not names.is_everyday_name(word)
+
+
+def test_the_everyday_list_is_short_and_one_word_per_line() -> None:
+    words = names.everyday_names()
+    assert 20 <= len(words) <= 40
+    assert all(w.isalpha() and w == w.casefold() for w in words)
 
 
 def test_a_greeting_name_has_at_most_three_words() -> None:
