@@ -3,6 +3,8 @@ data/user-guides/*
 data/images/*
 !data/user-guides/.gitkeep
 !data/images/.gitkeep
+# Reply assistant state and audit log (masked text only, but client tickets)
+data/reply_assistant/
 
 # Secrets
 .env

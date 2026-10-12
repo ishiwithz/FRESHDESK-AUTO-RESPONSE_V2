@@ -45,6 +45,16 @@ DISTILLATION_SCHEMA: dict[str, Any] = {
 }
 
 
+class JsonAnswer(BaseModel):
+    """A model's JSON answer (not yet validated by the caller) and the tokens it cost."""
+
+    model_config = ConfigDict(frozen=True)
+
+    text: str
+    input_tokens: int
+    output_tokens: int
+
+
 class AIError(RuntimeError):
     """Base class for AI adapter failures."""
 
@@ -86,6 +96,12 @@ class AIClient(Protocol):
         ...
 
     def distill(self, text: MaskedText, instructions: str) -> Distillation: ...
+
+    def draft_json(
+        self, text: MaskedText, instructions: str, schema: Mapping[str, Any], name: str
+    ) -> JsonAnswer:
+        """A JSON answer of DRAFT_MODEL that follows `schema`, for a masked ticket prompt."""
+        ...
 
     def describe_image(
         self, png: bytes, context: str, *, max_output_tokens: int | None = None

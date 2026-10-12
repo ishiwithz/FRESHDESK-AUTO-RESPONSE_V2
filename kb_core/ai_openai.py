@@ -23,6 +23,7 @@ from kb_core.ai import (
     BatchFailedError,
     BatchResults,
     Distillation,
+    JsonAnswer,
     ModelCheckError,
 )
 from kb_core.config import Settings
@@ -171,6 +172,35 @@ class OpenAIClient:
         body = self._distill_body(text, instructions)
         response = self._call("responses", model, lambda: self._client.responses.create(**body))
         return self._parse_distillation(response.output_text)
+
+    def draft_json(
+        self, text: MaskedText, instructions: str, schema: Mapping[str, Any], name: str
+    ) -> JsonAnswer:
+        model = self._settings.require("draft_model")
+        self._log("draft_json", model, 1)
+        response = self._call(
+            "responses",
+            model,
+            lambda: self._client.responses.create(
+                model=model,
+                instructions=instructions,
+                input=text.text,
+                text={
+                    "format": {
+                        "type": "json_schema",
+                        "name": name,
+                        "schema": dict(schema),
+                        "strict": True,
+                    }
+                },
+            ),
+        )
+        usage = response.usage
+        return JsonAnswer(
+            text=response.output_text,
+            input_tokens=usage.input_tokens if usage else 0,
+            output_tokens=usage.output_tokens if usage else 0,
+        )
 
     def submit_distill_batch(self, items: Mapping[str, MaskedText], instructions: str) -> str:
         if not items:

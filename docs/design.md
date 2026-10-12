@@ -256,6 +256,8 @@ Closed (reopened), deleted, or spam → mark inactive.
 
 ### 5.2 Freshdesk client
 - **GET only.** The class implements no POST/PUT/PATCH/DELETE; a unit test fails if one appears.
+  The reply assistant's own client is the single exception: it posts an approved draft as a
+  private note (`POST /tickets/{id}/notes`, `private: true`) from the Approve action only (decision 76).
 - Basic auth with API key. Token-bucket limiter at `FRESHDESK_CALLS_PER_MINUTE` (default 30).
   Honour HTTP 429 `Retry-After`; retry 5xx with tenacity (exponential backoff).
 - Ticket: `GET /api/v2/tickets/{id}`; conversations: `GET /api/v2/tickets/{id}/conversations` (paginate).
@@ -593,6 +595,14 @@ ADMIN_UI_SESSION_MAX_HOURS=12
 ADMIN_UI_LOCKOUT_ATTEMPTS=5
 ADMIN_UI_LOCKOUT_MINUTES=15
 ADMIN_UI_TRUSTED_PROXIES=        # comma-separated reverse-proxy IPs trusted for X-Forwarded-*
+
+# Reply assistant (management demo; decision 76)
+DRAFT_MODEL=                     # deployment name of the drafting model; no default
+DRAFT_PRICE_INPUT_PER_MTOK=      # USD per million input tokens; no default
+DRAFT_PRICE_OUTPUT_PER_MTOK=     # USD per million output tokens; no default
+REPLY_UI_PORT=8090
+REPLY_COMPANIES=Freshdesk Auto Response   # exact Freshdesk company names offered on the page
+REPLY_DATA_DIR=./data/reply_assistant
 ```
 
 ## 10. Repository layout and Docker

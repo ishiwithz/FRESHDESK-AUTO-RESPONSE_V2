@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+{% if busy %}<meta http-equiv="refresh" content="3">{% endif %}
+<title>Reply assistant</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#6a7280; --line:#dfe3ea;
+          --accent:#1f5fbf; --ok:#1d7a46; --warn:#a46200; --bad:#b3261e; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--card); border-bottom:1px solid var(--line); padding:12px 20px;
+           display:flex; flex-wrap:wrap; gap:12px 20px; align-items:center; }
+  header h1 { font-size:18px; margin:0 12px 0 0; }
+  form.inline { display:inline-flex; gap:8px; align-items:center; margin:0; }
+  select, input[type=date], textarea { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px; }
+  button { font:inherit; padding:6px 14px; border-radius:6px; border:1px solid var(--accent);
+           background:var(--accent); color:#fff; cursor:pointer; }
+  button.secondary { background:#fff; color:var(--accent); }
+  button.danger { background:#fff; color:var(--bad); border-color:var(--bad); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .counters { color:var(--muted); font-size:14px; }
+  .counters b { color:var(--ink); }
+  .banner { padding:10px 20px; }
+  .banner.busy { background:#eaf1fc; color:var(--accent); }
+  .banner.error { background:#fdecea; color:var(--bad); }
+  main { display:grid; grid-template-columns: 340px 1fr; min-height: calc(100vh - 64px); }
+  nav { border-right:1px solid var(--line); background:var(--card); overflow:auto; }
+  nav a { display:block; padding:10px 16px; border-bottom:1px solid var(--line); color:inherit; text-decoration:none; }
+  nav a.sel { background:#eaf1fc; }
+  nav .num { color:var(--muted); font-size:13px; }
+  .pill { display:inline-block; font-size:12px; padding:1px 8px; border-radius:10px; background:#eceff4; }
+  .pill.ready { background:#e3f3ea; color:var(--ok); } .pill.posted { background:var(--ok); color:#fff; }
+  .pill.waiting_on_client { background:#f1eee6; color:#6b5b2e; }
+  .pill.failed, .pill.post_failed, .pill.stale, .pill.write_manually { background:#fdecea; color:var(--bad); }
+  .pill.drafting, .pill.rewriting, .pill.posting { background:#eaf1fc; color:var(--accent); }
+  section.detail { padding:20px; overflow:auto; }
+  .cols { display:grid; grid-template-columns: 1fr 1fr; gap:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  .card h3 { margin:0 0 10px; font-size:15px; }
+  .msg { border-left:3px solid var(--line); padding:4px 12px; margin:0 0 14px; white-space:pre-wrap; }
+  .msg.agent { border-color: var(--accent); }
+  .msg .who { font-size:13px; color:var(--muted); white-space:normal; }
+  .draft p:first-child { margin-top:0; }
+  .meta { font-size:13px; color:var(--muted); margin-top:12px; border-top:1px dashed var(--line); padding-top:10px; }
+  .meta li { margin:2px 0; }
+  .conf-high { color:var(--ok); } .conf-check { color:var(--warn); } .conf-low { color:var(--bad); }
+  .blocked { color:var(--bad); font-weight:600; }
+  .warn { background:#fff5e0; border:1px solid #f0d9a8; padding:8px 12px; border-radius:6px; margin-top:10px; font-size:14px; }
+  .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px; align-items:flex-start; }
+  .actions textarea { width:100%; min-height:60px; }
+  details { margin-top:14px; }
+  pre.masked { white-space:pre-wrap; background:#f3f4f6; padding:10px; border-radius:6px; font-size:13px; }
+  .empty { color:var(--muted); padding:40px; text-align:center; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } .cols { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Reply assistant</h1>
+  <form class="inline" method="post" action="/fetch">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <select name="company_id" {% if not companies %}disabled{% endif %}>
+      {% for c in companies %}<option value="{{ c.id }}" {% if c.id == company_id %}selected{% endif %}>{{ c.name }}</option>{% endfor %}
+    </select>
+    <label>Week of <input type="date" name="week" value="{{ week }}"></label>
+    <button {% if busy or not companies %}disabled{% endif %}>Fetch</button>
+  </form>
+  <form class="inline" method="post" action="/draft-all">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <button {% if busy or not to_draft %}disabled{% endif %} title="Sends masked text to the AI model">Draft all ({{ to_draft }})</button>
+  </form>
+  <div class="counters">
+    <b>{{ counters.tickets }}</b> tickets · <b>{{ counters.drafted }}</b> drafted ·
+    <b>{{ counters.posted }}</b> posted · <b>{{ counters.rejected }}</b> rejected ·
+    <b>{{ counters.waiting }}</b> waiting on client ·
+    avg cost/draft <b>{% if counters.avg_cost is not none %}${{ '%.4f' % counters.avg_cost }}{% else %}–{% endif %}</b>
+  </div>
+</header>
+{% if busy %}<div class="banner busy">{{ busy }}… (the page refreshes by itself)</div>{% endif %}
+{% if error %}<div class="banner error">{{ error }}</div>{% endif %}
+{% if company_error %}<div class="banner error">Company list: {{ company_error }}</div>{% endif %}
+<main>
+  <nav>
+    {% for v in tickets %}
+      <a href="/?ticket={{ v.t.id }}" class="{% if selected and selected.t.id == v.t.id %}sel{% endif %}">
+        <div class="num">#{{ v.t.id }} · {{ v.t.status_name }}</div>
+        <div>{{ v.subject }}</div>
+        <span class="pill {{ v.t.state }}">{{ v.label }}{% if v.t.state == 'ready' and v.t.latest %} ({{ v.t.latest.confidence|capitalize }}){% endif %}</span>
+      </a>
+    {% else %}
+      <div class="empty">No tickets yet. Pick the week and click Fetch.</div>
+    {% endfor %}
+  </nav>
+  <section class="detail">
+  {% if selected %}
+    {% set t = selected.t %}
+    <h2 style="margin-top:0">#{{ t.id }} · {{ selected.subject }} <span class="pill {{ t.state }}">{{ selected.label }}</span></h2>
+    {% if t.error %}<div class="banner error" style="border-radius:6px;margin-bottom:12px">{{ t.error }}</div>{% endif %}
+    {% if not t.prepared %}<div class="warn">This ticket is not loaded since the page restarted. Click Fetch to load it again.</div>{% endif %}
+    <div class="cols">
+      <div class="card">
+        <h3>Client conversation</h3>
+        {% for m in selected.messages %}
+          <div class="msg {{ m.author }}"><div class="who">{{ m.name or ('Client' if m.author == 'client' else 'Support') }} · {{ m.at.strftime('%Y-%m-%d %H:%M') }} UTC{% if m.attachments %} · {{ m.attachments }} attachment(s), not read{% endif %}</div>{{ m.body }}</div>
+        {% endfor %}
+        {% if t.prepared %}
+        <details><summary>Show masked text (what the AI model receives)</summary><pre class="masked">{{ selected.masked }}</pre></details>
+        {% endif %}
+      </div>
+      <div class="card">
+        <h3>Draft{% if t.latest %} v{{ t.latest.version }}{% endif %}</h3>
+        {% if t.state == 'waiting_on_client' %}
+          <p>The last public message is ours: nothing to draft.</p>
+        {% elif selected.reply_html %}
+          <div class="draft">{{ selected.reply_html }}</div>
+        {% elif t.latest %}
+          <p class="blocked">No usable draft.</p>
+        {% else %}
+          <p>No draft yet.</p>
+        {% endif %}
+        {% if t.latest %}
+          {% set d = t.latest %}
+          {% if d.blocked %}<p class="blocked">Approve blocked: {{ d.blocked }}</p>{% endif %}
+          {% if t.warnings %}
+          <div class="warn"><b>Check these values</b> (new in the draft, usually examples):
+            {% for kind, value in t.warnings %}<br>{{ kind }}: <mark>{{ value }}</mark>{% endfor %}</div>
+          {% endif %}
+          <ul class="meta">
+            <li>Confidence: <b class="conf-{{ d.confidence }}">{{ d.confidence }}</b> · kind: {{ d.kind }}</li>
+            <li>Guide sections: {% if d.sections %}{{ d.sections|join('; ') }}{% else %}none{% endif %}</li>
+            <li>Asked the client for: {% if d.asked %}{{ d.asked|join(', ') }}{% else %}nothing{% endif %}</li>
+            {% if selected.notes %}<li>Note for engineer: {{ selected.notes }}</li>{% endif %}
+            <li>Attachments not read: {{ selected.attachments }}</li>
+            <li>Cost: {{ d.input_tokens }} in / {{ d.output_tokens }} out tokens{% if d.cost_usd is not none %} · ${{ '%.4f' % d.cost_usd }}{% endif %}</li>
+            {% if t.note_id %}<li>Posted as private note {{ t.note_id }} (draft v{{ t.posted_version }})</li>{% endif %}
+          </ul>
+        {% endif %}
+        <div class="actions">
+          {% if t.state in ('ready', 'post_failed') and t.latest and not t.latest.blocked and t.prepared %}
+          <form method="post" action="/tickets/{{ t.id }}/approve" onsubmit="this.querySelector('button').disabled=true">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button>Approve and post as private note</button>
+          </form>
+          {% endif %}
+          {% if t.prepared and t.state in ('fetched', 'failed', 'stale') %}
+          <form method="post" action="/tickets/{{ t.id }}/draft">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button class="secondary" {% if busy %}disabled{% endif %}>Draft this ticket</button>
+          </form>
+          {% endif %}
+          {% if t.state == 'ready' and t.prepared %}
+          <form method="post" action="/tickets/{{ t.id }}/reject" style="flex:1 1 100%">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <textarea name="comment" required placeholder="What should change? (masked before the AI sees it)"></textarea>
+            <button class="danger" {% if busy %}disabled{% endif %}>Reject and rewrite ({{ 2 - t.rejections if t.rejections < 2 else 0 }} rewrites left)</button>
+          </form>
+          {% endif %}
+        </div>
+        {% if t.drafts %}
+        <form class="inline" method="post" action="/tickets/{{ t.id }}/rate" style="margin-top:14px">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          Rate the first draft:
+          {% for value, label in ratings %}
+            <button name="rating" value="{{ value }}" class="{% if t.rating != value %}secondary{% endif %}">{{ label }}</button>
+          {% endfor %}
+        </form>
+        {% endif %}
+        {% if selected.versions|length > 1 %}
+        <details><summary>Earlier versions</summary>
+          {% for v in selected.versions[:-1] %}
+            <div class="card" style="margin-top:10px"><b>v{{ v.draft.version }}</b>{{ v.html }}</div>
+            {% if selected.versions[loop.index].comment %}<p><i>Rejected: {{ selected.versions[loop.index].comment }}</i></p>{% endif %}
+          {% endfor %}
+        </details>
+        {% endif %}
+      </div>
+    </div>
+  {% else %}
+    <div class="empty">Select a ticket.</div>
+  {% endif %}
+  </section>
+</main>
+</body>
+</html>

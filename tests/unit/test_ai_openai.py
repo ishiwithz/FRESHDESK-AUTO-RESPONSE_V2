@@ -445,3 +445,37 @@ def test_distill_invalid_output_does_not_chain_model_output() -> None:
         make_client(handler).distill(masked("x"), "x")
     assert exc.value.__cause__ is None
     assert exc.value.__suppress_context__ is True
+
+
+def test_draft_json_uses_draft_model_schema_and_reports_tokens() -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        body = responses_body('{"ok": true}')
+        body["usage"] = {
+            "input_tokens": 120,
+            "output_tokens": 30,
+            "total_tokens": 150,
+            "input_tokens_details": {"cached_tokens": 0},
+            "output_tokens_details": {"reasoning_tokens": 0},
+        }
+        return json_response(body)
+
+    raw = openai.OpenAI(
+        api_key="k",
+        base_url="https://api.test/v1",
+        max_retries=0,
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    client = OpenAIClient(settings(openai_api_key="k", draft_model="draft-dep"), client=raw)
+    schema = {"type": "object", "properties": {}, "required": [], "additionalProperties": False}
+    out = client.draft_json(masked("Hi <PERSON_1>"), "rules", schema, "reply_draft")
+    assert seen[0]["model"] == "draft-dep" and seen[0]["input"] == "Hi <PERSON_1>"
+    assert seen[0]["text"]["format"]["strict"] is True
+    assert (out.text, out.input_tokens, out.output_tokens) == ('{"ok": true}', 120, 30)
+
+
+def test_draft_json_needs_draft_model() -> None:
+    with pytest.raises(MissingSettingError):
+        make_client(lambda r: json_response({})).draft_json(masked("x"), "r", {}, "n")

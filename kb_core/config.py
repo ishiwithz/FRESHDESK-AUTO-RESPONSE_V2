@@ -74,6 +74,13 @@ class Settings(BaseSettings):
     admin_ui_lockout_attempts: int = Field(default=5, ge=1)
     admin_ui_lockout_minutes: int = Field(default=15, ge=1)
     admin_ui_trusted_proxies: Annotated[list[str], NoDecode] = []
+    # Reply assistant (management demo; docs/superpowers/specs/2026-10-11-reply-assistant-design.md)
+    draft_model: str | None = None
+    draft_price_input_per_mtok: float | None = Field(default=None, ge=0)
+    draft_price_output_per_mtok: float | None = Field(default=None, ge=0)
+    reply_ui_port: int = Field(default=8090, ge=1, le=65535)
+    reply_companies: Annotated[list[str], NoDecode] = []
+    reply_data_dir: Path = Path("./data/reply_assistant")
 
     @field_validator("openai_base_url")
     @classmethod
@@ -128,6 +135,11 @@ class Settings(BaseSettings):
     @field_validator("admin_ui_trusted_proxies", mode="before")
     @classmethod
     def _proxies(cls, value: object) -> object:
+        return _split(value)
+
+    @field_validator("reply_companies", mode="before")
+    @classmethod
+    def _companies(cls, value: object) -> object:
         return _split(value)
 
     @field_validator("guide_file_pattern")

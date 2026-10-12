@@ -9,7 +9,10 @@ uploads, replaces and removes guides (deferred — a later improvement). A separ
 **The spec is `docs/design.md`. Read it before any task. Do not change decisions in it without asking.**
 
 ## Hard rules (never break)
-1. **Freshdesk is read-only.** The Freshdesk client issues GET requests only. Never add POST/PUT/PATCH/DELETE.
+1. **Freshdesk is read-only, except one approved write.** The ingestors' Freshdesk clients issue GET
+   requests only. The one exception is `reply_assistant/freshdesk.py` `add_private_note`
+   (`POST /tickets/{id}/notes`, always `private: true`), called only from the Approve action and
+   audited. Never add any other POST/PUT/PATCH/DELETE.
 2. **Mask before OpenAI.** No ticket text reaches OpenAI or the database unless it went through
    `kb_core.masking` first. Ticket-related AI adapter methods accept only `MaskedText`.
 3. **Closed tickets only** (status 5). Never ingest Resolved (4) or other statuses.
@@ -39,8 +42,10 @@ Delivery 1 runs natively against the machine's PostgreSQL (see `scripts/README.m
 - One ticket, no writes: `uv run python -m ticket_ingestor ticket 12345 --dry-run` (Phase 4)
 - Test database: `docker compose up -d postgres` (127.0.0.1:5433, throwaway)
 - Tests: `uv run pytest -q` (unit) · `uv run pytest -q tests/integration` (needs the test database) · `uv run pytest tests/eval`
-- Lint/type: `uv run ruff check . && uv run ruff format --check . && uv run mypy kb_core guide_ingestor ticket_ingestor admin_ui`
+- Lint/type: `uv run ruff check . && uv run ruff format --check . && uv run mypy kb_core guide_ingestor ticket_ingestor admin_ui reply_assistant`
 - Use `uv run --offline …` when the network is flaky (the lock is fully synced).
+- Reply demo page: `uv run python -m reply_assistant serve` (http://127.0.0.1:8090) ·
+  dry run: `uv run python -m reply_assistant draft --mask-only`
 - Admin page and `reset-admin-password`: deferred with Phase 2b.
 - Build phases: `docs/build-phases.md` — Delivery 1 = Phases 2 and 3; then 4, 5; Phase 2b (admin UI) is a later improvement
 

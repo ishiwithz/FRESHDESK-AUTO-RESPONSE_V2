@@ -4,8 +4,9 @@ import hashlib
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
+from typing import Any
 
-from kb_core.ai import BatchResults, Distillation
+from kb_core.ai import BatchResults, Distillation, JsonAnswer
 from kb_core.masking import MaskedText
 
 _TOKEN = re.compile(r"[a-z0-9]+")
@@ -27,8 +28,14 @@ class FakeAI:
     dims: int = 1024
     embedding_model_id = "fake-embedding@1024"
 
-    def __init__(self, distill_result: Callable[[MaskedText], Distillation] | None = None) -> None:
+    def __init__(
+        self,
+        distill_result: Callable[[MaskedText], Distillation] | None = None,
+        draft_result: Callable[[MaskedText], str] | None = None,
+    ) -> None:
         self.distill_result = distill_result or _default_distill
+        self.draft_result = draft_result or (lambda text: "{}")
+        self.draft_inputs: list[tuple[MaskedText, str]] = []
         self.embed_text_inputs: list[str] = []
         self.embed_masked_inputs: list[MaskedText] = []
         self.distill_inputs: list[MaskedText] = []
@@ -46,6 +53,7 @@ class FakeAI:
             + len(self.embed_masked_inputs)
             + len(self.distill_inputs)
             + len(self.describe_inputs)
+            + len(self.draft_inputs)
             + self.verify_calls
             + self.submit_calls
             + self.collect_calls
@@ -76,6 +84,14 @@ class FakeAI:
     def distill(self, text: MaskedText, instructions: str) -> Distillation:
         self.distill_inputs.append(text)
         return self.distill_result(text)
+
+    def draft_json(
+        self, text: MaskedText, instructions: str, schema: Mapping[str, Any], name: str
+    ) -> JsonAnswer:
+        self.draft_inputs.append((text, instructions))
+        return JsonAnswer(
+            text=self.draft_result(text), input_tokens=len(text.text) // 4, output_tokens=100
+        )
 
     def describe_image(
         self, png: bytes, context: str, *, max_output_tokens: int | None = None
