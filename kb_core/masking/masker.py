@@ -328,9 +328,9 @@ class Leak:
     `layer` is the masking layer that detects it (1 known value, 2 common pattern, 3 client
     pattern, 4 name, 5 long number); for a value the session replaced earlier, the strongest
     layer that replaced it. `echo` is True when the value is one this session replaced (an
-    amount by its digits, a phone by its last 9 digits, a name also by any of its words): a
-    certain leak. A new pattern or name hit with `echo` False is usually an example value the
-    model made up ("e.g. **LKR 100,000**").
+    amount by its whole units, a phone by its last 9 digits, an ID by its letters and digits, a
+    name also by any of its words): a certain leak. A new pattern or name hit with `echo` False
+    is usually an example value the model made up ("e.g. **LKR 100,000**").
     """
 
     kind: Kind
