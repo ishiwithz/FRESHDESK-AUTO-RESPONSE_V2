@@ -116,16 +116,38 @@ def test_join_masked_refuses_a_separator_with_letters_or_digits(sep: str) -> Non
         join_masked(sep, [issue_masked_text("a"), issue_masked_text("b")])
 
 
-def test_ruff_bans_issue_masked_text_outside_the_masking_package(tmp_path: Path) -> None:
-    code = "from kb_core.masking import issue_masked_text\n\nissue_masked_text('x')\n"
-    offender = REPO / "reply_assistant_probe_tid251.py"
-    try:
-        offender.write_text(code, encoding="utf-8")
-        done = subprocess.run(
-            [sys.executable, "-m", "ruff", "check", "--no-cache", "--select", "TID251",
-             str(offender)],
-            cwd=REPO, capture_output=True, text=True, check=False,
-        )  # fmt: skip
-    finally:
-        offender.unlink(missing_ok=True)
+def _ruff_tid251(code: str, path: str) -> subprocess.CompletedProcess[str]:
+    """ruff's TID251 check of `code` as if it were the file at `path`; nothing is written."""
+    return subprocess.run(
+        [sys.executable, "-m", "ruff", "check", "--no-cache", "--select", "TID251",
+         "--stdin-filename", path, "-"],
+        input=code, cwd=REPO, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "from kb_core.masking import issue_masked_text\n\nissue_masked_text('x')\n",
+        "from kb_core.masking.types import issue_masked_text\n\nissue_masked_text('x')\n",
+        "from kb_core.masking.masker import issue_masked_text\n\nissue_masked_text('x')\n",
+        "import kb_core.masking.masker as m\n\nm.issue_masked_text('x')\n",
+        "import kb_core.masking as km\n\nkm.issue_masked_text('x')\n",
+    ],
+)
+def test_ruff_bans_issue_masked_text_outside_the_masking_package(code: str) -> None:
+    done = _ruff_tid251(code, "reply_assistant/draft.py")
     assert done.returncode == 1 and "TID251" in done.stdout, done.stdout + done.stderr
+
+
+@pytest.mark.parametrize("path", ["kb_core/masking/extra.py", "tests/unit/test_extra.py"])
+def test_ruff_allows_issue_masked_text_inside_masking_and_tests(path: str) -> None:
+    code = "from kb_core.masking.masker import issue_masked_text\n\nissue_masked_text('x')\n"
+    done = _ruff_tid251(code, path)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_the_ban_check_writes_nothing_into_the_repo() -> None:
+    before = {p.name for p in REPO.iterdir()}
+    _ruff_tid251("from kb_core.masking import issue_masked_text\n", "reply_assistant/draft.py")
+    assert {p.name for p in REPO.iterdir()} == before

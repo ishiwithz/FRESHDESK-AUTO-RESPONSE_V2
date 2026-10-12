@@ -65,6 +65,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "N", "T20", "TID251"]
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "kb_core.masking.issue_masked_text".msg = "Only kb_core.masking issues MaskedText: use a masker, and join_masked() for several parts."
 "kb_core.masking.types.issue_masked_text".msg = "Only kb_core.masking issues MaskedText: use a masker, and join_masked() for several parts."
+"kb_core.masking.masker.issue_masked_text".msg = "Only kb_core.masking issues MaskedText: use a masker, and join_masked() for several parts."
 
 [tool.mypy]
 python_version = "3.12"
