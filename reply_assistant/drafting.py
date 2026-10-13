@@ -28,6 +28,8 @@ MAX_QUERY_CHARS = 4000
 K_GUIDES = 6
 REPLY_GREETING = "Hi,"
 REPLY_SIGNATURE = "AI Auto Reply Agent"
+GREETING_SPAN = 60  # a "," or "!" within this many characters ends a greeting
+GREETING_WORDS = 6  # a greeting line with no such mark is this short at most
 _GREETING_LINE = re.compile(r"(hi|hello|dear|good\s+(morning|afternoon|evening))\b", re.IGNORECASE)
 _SIGN_OFFS = frozenset(
     {
@@ -193,12 +195,26 @@ def check(
     return fixed, [section_label(by_id[i]) for i in used], blocked
 
 
+def _after_greeting(line: str) -> str:
+    """The first line without its greeting. A line that does not start with a greeting word is
+    kept as it is. Otherwise: with a "," or "!" in its first 60 characters, the text after the mark
+    stays (it may be empty); with no such mark, a short line (up to 6 words) is only a greeting and
+    a longer one is kept, since it carries content."""
+    text = line.strip()
+    if not _GREETING_LINE.match(text):
+        return line
+    marks = [i for i in (text.find(","), text.find("!")) if 0 <= i < GREETING_SPAN]
+    if marks:
+        return text[min(marks) + 1 :].strip()
+    return "" if len(text.split()) <= GREETING_WORDS else line
+
+
 def format_reply(body: str) -> str:
     """The fixed reply format: "Hi," above the body and the signature below it. A greeting or a
     sign-off the model wrote anyway is dropped first. An empty body stays empty."""
     lines = body.strip().splitlines()
-    if lines and _GREETING_LINE.match(lines[0].strip()):
-        lines = lines[1:]
+    if lines:
+        lines[0] = _after_greeting(lines[0])
     while True:
         while lines and not lines[-1].strip():
             lines.pop()
@@ -219,6 +235,23 @@ def warnings(session: MaskSession, masked_reply: str) -> list[tuple[str, str]]:
     ]
 
 
+def _unusable(version: int, answer: JsonAnswer, price: float | None, why: str) -> Draft:
+    """A draft that cannot be approved: no reply text, so the engineer writes it manually."""
+    return Draft(
+        version=version,
+        masked_reply="",
+        kind="unclear",
+        confidence="low",
+        sections=[],
+        asked=[],
+        notes=f"{why}; write this reply manually.",
+        input_tokens=answer.input_tokens,
+        output_tokens=answer.output_tokens,
+        cost_usd=price,
+        blocked="no usable draft",
+    )
+
+
 def draft(
     prepared: Prepared,
     ai: AIClient,
@@ -234,22 +267,11 @@ def draft(
     out, answer = _ask(ai, prepared.conversation, instructions(hits))
     price = cost(answer, settings)
     if out is None:
-        return Draft(
-            version=version,
-            masked_reply="",
-            kind="unclear",
-            confidence="low",
-            sections=[],
-            asked=[],
-            notes="The model returned malformed JSON twice; write this reply manually.",
-            input_tokens=answer.input_tokens,
-            output_tokens=answer.output_tokens,
-            cost_usd=price,
-            blocked="no usable draft",
-        )
-    checked, labels, blocked = check(
-        out.model_copy(update={"reply": format_reply(out.reply)}), hits, session
-    )
+        return _unusable(version, answer, price, "The model returned malformed JSON twice")
+    reply = format_reply(out.reply)
+    if not reply:
+        return _unusable(version, answer, price, "The model's reply had no body")
+    checked, labels, blocked = check(out.model_copy(update={"reply": reply}), hits, session)
     log.info(
         "draft made",
         extra={
