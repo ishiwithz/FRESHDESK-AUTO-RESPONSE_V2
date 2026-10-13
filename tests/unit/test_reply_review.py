@@ -3,6 +3,7 @@ the version 2 state file (all data synthetic)."""
 
 from __future__ import annotations
 
+import json
 import threading
 from datetime import date
 from pathlib import Path
@@ -220,7 +221,7 @@ def test_retry_after_a_restart_sets_the_ticket_back_to_ready(
     again = World(settings, masker)  # the text of the review lived in memory only
     restored = again.desk.tickets[1]
     assert restored.state == "post_failed" and restored.pending_text is None
-    with pytest.raises(DeskError, match="review the ticket again"):
+    with pytest.raises(DeskError, match="Check the ticket in Freshdesk for the note"):
         again.desk.retry_post(1)
     assert restored.state == "ready" and restored.rating is None and restored.final_masked is None
     assert again.fd.notes == []
@@ -387,3 +388,173 @@ def test_draft_again_is_allowed_until_a_review(settings: Settings, masker: PiiMa
 )
 def test_normalise_text(text: str, expected: str) -> None:
     assert normalise_text(text) == expected
+
+
+def stored_ticket_state(settings: Settings, ticket_id: int) -> str:
+    saved = json.loads((settings.reply_data_dir / "state.json").read_text(encoding="utf-8"))
+    return next(t["state"] for t in saved["tickets"] if t["id"] == ticket_id)
+
+
+def watch_posts(world: World, settings: Settings, seen: list[str]) -> None:
+    """Record the stored state of ticket 1 at the moment each note POST reaches Freshdesk."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "POST":
+            seen.append(stored_ticket_state(settings, 1))
+        return world.fd(request)
+
+    world.desk._freshdesk = lambda: FreshdeskClient(
+        settings, transport=httpx.MockTransport(handler), pace=False
+    )
+
+
+def test_posting_is_on_disk_before_the_note_is_sent(settings: Settings, masker: PiiMasker) -> None:
+    world, text = drafted(settings, masker)
+    seen: list[str] = []
+    watch_posts(world, settings, seen)
+    world.desk.approve(1, text)
+    assert seen == ["posting"] and stored_ticket_state(settings, 1) == "posted"
+
+
+def test_a_retry_saves_posting_before_the_note_is_sent(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    world, text = drafted(settings, masker)
+    world.fd.fail_notes = True
+    with pytest.raises(DeskError):
+        world.desk.approve(1, text)
+    assert stored_ticket_state(settings, 1) == "post_failed"
+    world.fd.fail_notes = False
+    seen: list[str] = []
+    watch_posts(world, settings, seen)
+    world.desk.retry_post(1)
+    assert seen == ["posting"] and stored_ticket_state(settings, 1) == "posted"
+
+
+def test_a_restart_during_the_post_never_allows_a_second_note(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    world, text = drafted(settings, masker)
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        entered.set()
+        assert release.wait(10)
+        return world.fd(request)
+
+    world.desk._freshdesk = lambda: FreshdeskClient(
+        settings, transport=httpx.MockTransport(slow), pace=False
+    )
+    worker = threading.Thread(target=lambda: world.desk.approve(1, text))
+    worker.start()
+    assert entered.wait(10)
+    assert stored_ticket_state(settings, 1) == "posting"
+    again = World(settings, masker)  # the portal stops here and starts again
+    restored = again.desk.tickets[1]
+    assert restored.state == "post_failed" and restored.error == "interrupted by a restart"
+    with pytest.raises(DeskError):
+        again.desk.approve(1, text)
+    with pytest.raises(DeskError, match="Check the ticket in Freshdesk"):
+        again.desk.retry_post(1)
+    assert again.fd.notes == []
+    release.set()
+    worker.join(10)
+    assert len(world.fd.notes) == 1
+
+
+def v1_ticket(ticket_id: int, state: str, **extra: Any) -> dict[str, Any]:
+    return {
+        "id": ticket_id,
+        "company_id": 77,
+        "subject_masked": f"Leave balance wrong for <PERSON_1> ({ticket_id})",
+        "status_name": "Open",
+        "created_at": "2026-10-05T03:00:00+00:00",
+        "state": state,
+        "source_hash": "abc",
+        "rejections": 1,
+        "rating": "usable",
+        "drafts": [],
+        **extra,
+    }
+
+
+def write_v1(settings: Settings, tickets: list[Any]) -> None:
+    settings.reply_data_dir.mkdir(parents=True, exist_ok=True)
+    old = {"company_id": 77, "week": "2026-10-05", "tickets": tickets}
+    (settings.reply_data_dir / "state.json").write_text(json.dumps(old), encoding="utf-8")
+
+
+def test_notes_the_demo_version_posted_are_carried_over(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    write_v1(
+        settings,
+        [
+            v1_ticket(1, "posted", note_id=4001, posted_version=2),
+            v1_ticket(2, "ready"),
+        ],
+    )
+    world = World(settings, masker)
+    assert (settings.reply_data_dir / "state.v1.json").is_file()
+    assert sorted(world.desk.tickets) == [1]
+    carried = world.desk.tickets[1]
+    assert carried.state == "posted" and carried.note_id == 4001 and carried.posted_version == 2
+    assert carried.drafts == [] and carried.rating is None and carried.source_hash == "abc"
+    assert world.desk.review_entries() == [] and world.desk.accuracy()["live"]["reviewed"] == 0
+    assert stored_ticket_state(settings, 1) == "posted"  # saved at once, as version 2
+    assert sorted(World(settings, masker).desk.tickets) == [1]  # and it survives another restart
+
+
+def test_a_carried_over_ticket_is_not_posted_again_after_a_fetch(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    write_v1(settings, [v1_ticket(1, "posted", note_id=4001, posted_version=1)])
+    world = World(settings, masker)
+    world.desk.fetch(77, date(2026, 10, 5))
+    assert sorted(world.desk.tickets) == [1, 2, 6]
+    ticket = world.desk.tickets[1]
+    assert ticket.prepared is not None and ticket.state == "posted"
+    assert world.desk.approve(1, "Hi,\n\nAnother reply.") == 4001
+    with pytest.raises(DeskError):
+        world.desk.reject(1, "late", "Hi,\n\nx")
+    with pytest.raises(DeskError):
+        world.desk.draft_one(1)
+    assert world.fd.notes == [] and world.desk.review_entries() == []
+
+
+def test_a_carried_over_ticket_stays_when_a_fetch_does_not_list_it(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    write_v1(settings, [v1_ticket(9, "posted", note_id=4009, posted_version=1)])
+    world = World(settings, masker)
+    world.desk.fetch(77, date(2026, 10, 5))
+    assert sorted(world.desk.tickets) == [1, 2, 6, 9]
+    assert world.desk.tickets[9].state == "posted"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not a ticket",
+        {"id": 3, "state": "posted"},  # no note id and no other field
+        v1_ticket(4, "posted"),  # posted, but no note id
+        v1_ticket(5, "posted", note_id=None),
+        v1_ticket(6, "post_failed", note_id=4006),  # not posted
+        {**v1_ticket(7, "posted", note_id=4007), "company_id": None},
+        {k: v for k, v in v1_ticket(8, "posted", note_id=4008).items() if k != "created_at"},
+    ],
+)
+def test_a_version_1_ticket_that_is_not_a_complete_posted_one_is_dropped(
+    settings: Settings, masker: PiiMasker, bad: Any
+) -> None:
+    write_v1(settings, [bad, v1_ticket(1, "posted", note_id=4001)])
+    assert sorted(World(settings, masker).desk.tickets) == [1]
+
+
+def test_a_version_1_file_without_a_ticket_list_is_set_aside(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    settings.reply_data_dir.mkdir(parents=True)
+    (settings.reply_data_dir / "state.json").write_text('{"tickets": "none"}', encoding="utf-8")
+    assert World(settings, masker).desk.tickets == {}
+    assert (settings.reply_data_dir / "state.v1.json").is_file()

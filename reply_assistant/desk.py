@@ -71,6 +71,29 @@ def normalise_text(text: str) -> str:
     return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").split("\n")).strip()
 
 
+def _posted_before(item: Any) -> TicketState | None:
+    """A ticket of a version 1 state file that the demo version posted, as a version 2 ticket.
+    None when the item is not a posted ticket with a note id, or lacks a field we need."""
+    if not isinstance(item, dict) or item.get("state") != "posted":
+        return None
+    numbers = [item.get(k) for k in ("id", "company_id", "note_id")]
+    texts = [item.get(k) for k in ("subject_masked", "status_name", "created_at")]
+    if not all(type(v) is int for v in numbers) or not all(isinstance(v, str) for v in texts):
+        return None
+    version, source_hash = item.get("posted_version"), item.get("source_hash")
+    return TicketState(
+        id=item["id"],
+        company_id=item["company_id"],
+        subject_masked=item["subject_masked"],
+        status_name=item["status_name"],
+        created_at=item["created_at"],
+        state="posted",
+        note_id=item["note_id"],
+        posted_version=version if type(version) is int else None,
+        source_hash=source_hash if isinstance(source_hash, str) else "",
+    )
+
+
 @dataclass
 class TicketState:
     id: int
@@ -171,15 +194,30 @@ class Desk:
         except ValueError:
             data = None
         if not isinstance(data, dict) or data.get("version") != STATE_VERSION:
-            # a file of the demo version (or a damaged one): set it aside, start empty
+            # a file of the demo version (or a damaged one): set it aside and start empty, but
+            # remember the notes it already posted
             self._state_file.replace(self._dir / "state.v1.json")
             log.warning("state file is not version %s; set aside as state.v1.json", STATE_VERSION)
+            self._carry_over_posted(data)
             return
         self.company_id = data.get("company_id")
         self.week = date.fromisoformat(data["week"]) if data.get("week") else None
         for item in data.get("tickets", []):
             ticket = TicketState.load(item)
             self.tickets[ticket.id] = ticket
+
+    def _carry_over_posted(self, old: Any) -> None:
+        """Keep the tickets of a version 1 file that already have a note in Freshdesk, so a fetch
+        cannot post a second one. They come back posted, with no drafts and no rating (no review
+        line is written, so the pilot figures are unaffected). Saved at once: state.json does not
+        exist until then."""
+        items = old.get("tickets") if isinstance(old, dict) else None
+        carried = [t for t in map(_posted_before, items) if t] if isinstance(items, list) else []
+        for ticket in carried:
+            self.tickets[ticket.id] = ticket
+        if carried:
+            log.info("posted tickets carried over from version 1", extra={"tickets": len(carried)})
+            self._save()
 
     def _save(self) -> None:
         with self._lock:  # one writer at a time: the page and the worker both save
@@ -325,8 +363,9 @@ class Desk:
                 self._save()
             with self._lock:
                 for ticket_id in [k for k in self.tickets if k not in ids]:
-                    if not self.tickets[ticket_id].drafts and not self.tickets[ticket_id].demo:
-                        del self.tickets[ticket_id]
+                    old = self.tickets[ticket_id]
+                    if not (old.drafts or old.demo or old.note_id is not None):
+                        del self.tickets[ticket_id]  # a posted ticket is kept, even without drafts
         finally:
             client.close()
         log.info("fetched", extra={"company_id": company.id, "tickets": len(ids)})
@@ -346,10 +385,11 @@ class Desk:
                 )
             ticket.prepared = prepared
             ticket.status_name = view.status_name
-            if ticket.drafts and ticket.source_hash != prepared.source_hash:
-                if ticket.state not in ("posted", "posting", "reviewed_demo"):
-                    ticket.state = "stale"
-                    ticket.error = "the ticket changed since it was drafted; draft it again"
+            if ticket.state in (*REVIEWED, "posting"):
+                pass  # reviewed or being posted: a refetch never changes the state
+            elif ticket.drafts and ticket.source_hash != prepared.source_hash:
+                ticket.state = "stale"
+                ticket.error = "the ticket changed since it was drafted; draft it again"
             elif not ticket.drafts:
                 ticket.state = "waiting_on_client" if view.waiting_on_client else "fetched"
             ticket.source_hash = prepared.source_hash
@@ -499,7 +539,8 @@ class Desk:
                 ticket.clear_review()
                 ticket.state, ticket.error = "ready", None
                 raise DeskError(
-                    "The page restarted before this was posted: review the ticket again"
+                    "The portal restarted while this note was being posted. Check the ticket "
+                    "in Freshdesk for the note before you review it again."
                 )
             ticket.state, ticket.error = "posting", None
         return self._post_note(ticket, text)
@@ -557,10 +598,13 @@ class Desk:
 
     def _post_note(self, ticket: TicketState, text: str) -> int:
         """Post the final text as a private note. The ticket is in `posting`, which every other
-        action refuses, so only one caller gets here. On success the audit line and the review
+        action refuses, so only one caller gets here. `posting` is saved first: if the portal
+        stops during the call, the ticket reloads as `post_failed`, not as a ready draft that
+        could be approved (and posted) a second time. On success the audit line and the review
         line are written; on a failure the review stays and the post can be retried."""
         body = to_html(text)
         try:
+            self._save()
             client = self._freshdesk()
             try:
                 note_id = client.add_private_note(ticket.id, body)
