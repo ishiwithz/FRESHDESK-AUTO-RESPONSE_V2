@@ -19,12 +19,13 @@ from reply_assistant.desk import (
     STATE_VERSION,
     Desk,
     DeskError,
+    State,
     TicketState,
     has_content,
     normalise_text,
 )
 from reply_assistant.freshdesk import FreshdeskClient
-from tests.support.reply_world import GOOD, World, make_settings
+from tests.support.reply_world import GOOD, TICKETS, World, make_settings
 
 SIGNED = "Hi,\n\nPlease check Leave Entitlement.\n\nAI Auto Reply Agent"
 
@@ -173,17 +174,53 @@ SKELETON = "Hi,\n\n\n\nAI Auto Reply Agent"  # what the page offers for an unusa
 NO_CONTENT = "between the greeting and the signature"
 
 
-def test_the_empty_format_is_not_a_reply_to_post(settings: Settings, masker: PiiMasker) -> None:
+NO_DRAFT = "There is no AI draft to approve: reject it and write your reply"
+
+
+def test_an_empty_draft_cannot_be_approved_only_rejected(
+    settings: Settings, masker: PiiMasker
+) -> None:
     world, text = drafted(settings, masker, reply="Hello,\n")  # the model wrote no body
     ticket = world.desk.tickets[1]
     assert text == "" and ticket.latest is not None and ticket.latest.blocked == "no usable draft"
-    with pytest.raises(DeskError, match=NO_CONTENT):
-        world.desk.approve(1, SKELETON)  # an untouched Approve
+    written = SKELETON.replace("\n\n\n\n", "\n\nPlease open Payslip.\n\n")
+    for attempt in (SKELETON, written):  # an untouched Approve, and one the reviewer filled in
+        with pytest.raises(DeskError) as refused:
+            world.desk.approve(1, attempt)
+        assert str(refused.value) == NO_DRAFT
     assert world.fd.notes == [] and world.desk.review_entries() == []
     assert ticket.state == "ready" and ticket.rating is None and ticket.pending_text is None
-    world.desk.approve(1, SKELETON.replace("\n\n\n\n", "\n\nPlease open Payslip.\n\n"))
-    assert ticket.rating == "approved_with_edits" and len(world.fd.notes) == 1
-    assert [e["rating"] for e in world.desk.review_entries()] == ["approved_with_edits"]
+    assert ticket.final_masked is None and world.desk.audit_entries() == []
+    world.desk.reject(1, "No usable draft", written)  # the way out: write the reply
+    assert ticket.rating == "rejected" and ticket.state == "posted" and len(world.fd.notes) == 1
+    assert [e["rating"] for e in world.desk.review_entries()] == ["rejected"]
+
+
+def test_an_empty_draft_of_a_demo_ticket_cannot_be_approved_either(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    world = World(settings, masker, reply="Hello,\n")
+    tid = world.desk.add_demo("Leave", "My leave balance is wrong.")
+    with pytest.raises(DeskError, match="no AI draft to approve"):
+        world.desk.approve(tid, "Hi,\n\nPlease open Payslip.")
+    assert world.desk.tickets[tid].state == "ready" and world.desk.review_entries() == []
+    world.desk.reject(tid, "No usable draft", "Hi,\n\nPlease open Payslip.")
+    assert world.desk.tickets[tid].rating == "rejected"
+
+
+def test_the_empty_draft_check_comes_after_the_state_checks(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    world, _ = drafted(settings, masker)
+    world.desk.tickets[1].drafts[-1].masked_reply = ""  # a reviewed ticket keeps its answers
+    world.desk.tickets[1].state = "posting"
+    with pytest.raises(DeskError, match="being posted"):
+        world.desk.approve(1, "Hi,\n\nx")
+    world.desk.tickets[1].state = "post_failed"
+    with pytest.raises(DeskError, match="Retry post"):
+        world.desk.approve(1, "Hi,\n\nx")
+    world.desk.tickets[1].state, world.desk.tickets[1].note_id = "posted", 4001
+    assert world.desk.approve(1, "Hi,\n\nx") == 4001
 
 
 @pytest.mark.parametrize(
@@ -645,3 +682,315 @@ def test_a_version_1_file_without_a_ticket_list_is_set_aside(
     (settings.reply_data_dir / "state.json").write_text('{"tickets": "none"}', encoding="utf-8")
     assert World(settings, masker).desk.tickets == {}
     assert (settings.reply_data_dir / "state.v1.json").is_file()
+
+
+# ---- a reviewed ticket is never forgotten (company switch, restart, damaged logs) ------------
+
+MONDAY = date(2026, 10, 5)
+BOTH = ("Freshdesk Auto Response", "Freshdesk Auto Response Old")
+
+
+def posted_line(ticket_id: int, note_id: int, result: str = "posted") -> dict[str, Any]:
+    return {
+        "at": "2026-10-13T05:00:00+00:00",
+        "ticket_id": ticket_id,
+        "draft_version": 1,
+        "rating": "approved_as_is",
+        "body_sha256": "0" * 64,
+        "result": result,
+        "note_id": note_id,
+    }
+
+
+def write_lines(path: Path, lines: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+
+def test_switching_company_never_forgets_a_reviewed_ticket(
+    tmp_path: Path, masker: PiiMasker
+) -> None:
+    settings = make_settings(tmp_path, companies=BOTH)
+    world = World(settings, masker)
+    desk = world.desk
+    desk.fetch(77, MONDAY)
+    desk.draft_one(1)
+    note_id = desk.approve(1, shown(desk, 1))
+    desk.fetch(78, MONDAY)  # the other company: ticket 5 only
+    assert desk.company_id == 78 and 5 in desk.tickets
+    assert desk.tickets[1].state == "posted" and 2 not in desk.tickets  # kept; unreviewed dropped
+    desk.fetch(77, MONDAY)  # and back
+    assert 5 not in desk.tickets
+    ticket = desk.tickets[1]
+    assert ticket.state == "posted" and ticket.note_id == note_id and ticket.rating is not None
+    assert desk.approve(1, "Hi,\n\nAnother reply.") == note_id
+    with pytest.raises(DeskError, match="Already reviewed"):
+        desk.reject(1, "late", "Hi,\n\nx")
+    assert len(world.fd.notes) == 1 and len(desk.review_entries()) == 1
+
+
+@pytest.mark.parametrize("state", ["posting", "post_failed", "posted"])
+def test_a_company_switch_keeps_tickets_that_are_being_or_were_posted(
+    tmp_path: Path, masker: PiiMasker, state: State
+) -> None:
+    settings = make_settings(tmp_path, companies=BOTH)
+    world, _ = drafted(settings, masker)
+    world.desk.tickets[1].state = state
+    world.desk.fetch(78, MONDAY)
+    assert world.desk.tickets[1].state == state
+
+
+def test_a_note_id_keeps_a_ticket_through_a_company_switch(
+    tmp_path: Path, masker: PiiMasker
+) -> None:
+    settings = make_settings(tmp_path, companies=BOTH)
+    write_v1(settings, [v1_ticket(1, "posted", note_id=4001)])
+    world = World(settings, masker)
+    world.desk.fetch(78, MONDAY)
+    assert world.desk.tickets[1].note_id == 4001 and 5 in world.desk.tickets
+
+
+def test_a_demo_ticket_survives_a_company_switch(tmp_path: Path, masker: PiiMasker) -> None:
+    settings = make_settings(tmp_path, companies=BOTH)
+    world = World(settings, masker)
+    tid = world.desk.add_demo("Leave", "My leave balance is wrong.")
+    world.desk.fetch(77, MONDAY)
+    world.desk.fetch(78, MONDAY)
+    assert world.desk.tickets[tid].demo
+
+
+@pytest.mark.parametrize("how", ["approve", "reject", "retry"])
+def test_a_posted_audit_line_stops_a_second_note(
+    settings: Settings, masker: PiiMasker, how: str
+) -> None:
+    write_lines(
+        settings.reply_data_dir / "audit.jsonl",
+        [posted_line(1, 4900, "failed"), posted_line(2, 4950), posted_line(1, 4999)],
+    )
+    world, text = drafted(settings, masker)  # state.json knows nothing of the note
+    desk = world.desk
+    if how == "retry":
+        world.fd.fail_notes = True
+        desk.tickets[1].state = "post_failed"
+        desk.tickets[1].pending_text = text
+        note_id = desk.retry_post(1)
+    elif how == "reject":
+        note_id = desk.reject(1, "wrong", "Hi,\n\nPlease use Payslip.")
+    else:
+        note_id = desk.approve(1, text)
+    ticket = desk.tickets[1]
+    assert note_id == 4999 and ticket.note_id == 4999 and ticket.state == "posted"
+    assert world.fd.notes == [] and desk.review_entries() == []
+    assert [e["note_id"] for e in desk.audit_entries()] == [4900, 4950, 4999]  # no new line
+    assert stored_ticket_state(settings, 1) == "posted" and ticket.pending_text is None
+    assert ticket.rating is None and ticket.final_masked is None  # what was typed was not posted
+    assert desk.approve(1, text) == 4999 and world.fd.notes == []
+
+
+def test_a_failed_audit_line_does_not_stop_a_note(settings: Settings, masker: PiiMasker) -> None:
+    write_lines(settings.reply_data_dir / "audit.jsonl", [posted_line(1, 0, "failed")])
+    world, text = drafted(settings, masker)
+    assert world.desk.approve(1, text) == 4001 and len(world.fd.notes) == 1
+
+
+def test_accuracy_counts_the_last_live_review_of_each_ticket(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    desk = World(settings, masker).desk
+
+    def line(ticket_id: int, rating: str, demo: bool = False) -> dict[str, Any]:
+        return {"ticket_id": ticket_id, "demo": demo, "rating": rating}
+
+    write_lines(
+        desk.reviews_file,
+        [
+            line(1, "approved_as_is"),
+            line(2, "rejected"),
+            line(1, "rejected"),  # ticket 1 was reviewed again: only this line counts
+            line(-1, "approved_as_is", demo=True),  # demo ids are reused after a restart
+            line(-1, "rejected", demo=True),
+        ],
+    )
+    live, demo = desk.accuracy()["live"], desk.accuracy()["demo"]
+    assert live["reviewed"] == 2 and live["rejected"] == 2 and live["approved_as_is"] == 0
+    assert live["shares"]["rejected"] == 1.0
+    assert demo["reviewed"] == 2 and demo["approved_as_is"] == 1 and demo["rejected"] == 1
+    assert len(desk.review_entries()) == 5  # the log itself is untouched
+
+
+def test_accuracy_counts_a_line_without_a_ticket_id_by_itself(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    desk = World(settings, masker).desk
+    write_lines(
+        desk.reviews_file,
+        [{"rating": "rejected"}, {"rating": "rejected"}, {"ticket_id": 3, "rating": "rejected"}],
+    )
+    assert desk.accuracy()["live"]["reviewed"] == 3
+
+
+# ---- M1 to M3 and the stored hash ----------------------------------------------------------------
+
+
+def test_draft_again_continues_the_version_numbers(settings: Settings, masker: PiiMasker) -> None:
+    world, _ = drafted(settings, masker)
+    assert [d.version for d in world.desk.tickets[1].drafts] == [1]
+    for expected in (2, 3):
+        world.replies.append(GOOD)
+        world.desk.draft_one(1)
+        assert [d.version for d in world.desk.tickets[1].drafts] == [expected]
+    world.desk.approve(1, shown(world.desk, 1))
+    assert world.desk.review_entries()[0]["draft_version"] == 3
+    assert world.desk.tickets[1].posted_version == 3
+    assert world.desk.audit_entries()[0]["draft_version"] == 3
+
+
+def spy_on_appends(world: World, settings: Settings, fail_on: str | None = None) -> list[Any]:
+    """Record (file, stored state of ticket 1) at each log append; fail the append to `fail_on`."""
+    seen: list[Any] = []
+    real = world.desk._append
+
+    def append(file: Path, entry: dict[str, Any]) -> None:
+        seen.append((file.name, stored_ticket_state(settings, 1)))
+        if file.name == fail_on:
+            raise OSError("disk full")
+        real(file, entry)
+
+    world.desk._append = append  # type: ignore[method-assign]
+    return seen
+
+
+def test_the_state_is_saved_before_the_logs_are_written(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    world, text = drafted(settings, masker)
+    seen = spy_on_appends(world, settings)
+    world.desk.approve(1, text)
+    assert seen == [("audit.jsonl", "posted"), ("reviews.jsonl", "posted")]
+
+
+def test_a_log_error_after_the_post_leaves_the_ticket_posted(
+    settings: Settings, masker: PiiMasker, caplog: pytest.LogCaptureFixture
+) -> None:
+    world, text = drafted(settings, masker)
+    spy_on_appends(world, settings, fail_on="reviews.jsonl")
+    assert world.desk.approve(1, text) == 4001  # no error: the note is in Freshdesk
+    ticket = world.desk.tickets[1]
+    assert ticket.state == "posted" and ticket.note_id == 4001 and ticket.error is None
+    assert stored_ticket_state(settings, 1) == "posted" and len(world.fd.notes) == 1
+    assert [a["result"] for a in world.desk.audit_entries()] == ["posted"]  # written before it
+    assert any(r.levelname == "ERROR" and r.exc_info for r in caplog.records)
+    assert world.desk.approve(1, text) == 4001 and len(world.fd.notes) == 1
+
+
+def test_an_audit_error_does_not_stop_the_review_line(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    world, text = drafted(settings, masker)
+    spy_on_appends(world, settings, fail_on="audit.jsonl")
+    assert world.desk.approve(1, text) == 4001
+    assert world.desk.tickets[1].state == "posted"
+    assert [e["rating"] for e in world.desk.review_entries()] == ["approved_as_is"]
+
+
+def test_a_save_error_after_the_post_does_not_undo_it(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    world, text = drafted(settings, masker)
+    real, calls = world.desk._save, []
+
+    def save() -> None:
+        calls.append(world.desk.tickets[1].state)
+        if world.desk.tickets[1].state == "posted":
+            raise OSError("disk full")
+        real()
+
+    world.desk._save = save  # type: ignore[method-assign]
+    assert world.desk.approve(1, text) == 4001
+    assert calls == ["posting", "posted"] and world.desk.tickets[1].state == "posted"
+    assert [a["result"] for a in world.desk.audit_entries()] == ["posted"]  # the net holds
+    assert len(world.desk.review_entries()) == 1
+
+
+class CloseFails(FreshdeskClient):
+    def close(self) -> None:
+        super().close()
+        raise RuntimeError("close failed")
+
+
+def test_a_close_error_never_marks_a_posted_note_as_failed(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    world, text = drafted(settings, masker)
+    world.desk._freshdesk = lambda: CloseFails(
+        settings, transport=httpx.MockTransport(world.fd), pace=False
+    )
+    assert world.desk.approve(1, text) == 4001
+    ticket = world.desk.tickets[1]
+    assert ticket.state == "posted" and ticket.error is None and len(world.fd.notes) == 1
+    assert [a["result"] for a in world.desk.audit_entries()] == ["posted"]
+
+
+def test_a_close_error_after_a_failed_post_keeps_the_post_error(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    world, text = drafted(settings, masker)
+    world.fd.fail_notes = True
+    world.desk._freshdesk = lambda: CloseFails(
+        settings, transport=httpx.MockTransport(world.fd), pace=False
+    )
+    with pytest.raises(DeskError, match="status 500"):
+        world.desk.approve(1, text)
+    assert world.desk.tickets[1].state == "post_failed"
+
+
+@pytest.mark.parametrize("name", ["reviews.jsonl", "audit.jsonl"])
+def test_an_unreadable_log_line_is_skipped_with_a_warning(
+    settings: Settings, masker: PiiMasker, caplog: pytest.LogCaptureFixture, name: str
+) -> None:
+    world, text = drafted(settings, masker)
+    world.desk.approve(1, text)
+    path = settings.reply_data_dir / name
+    good = path.read_text(encoding="utf-8")
+    path.write_text(good + "{not json\n[1, 2]\n\n" + good, encoding="utf-8")
+    read = world.desk.review_entries if name == "reviews.jsonl" else world.desk.audit_entries
+    assert len(read()) == 2  # both good lines, the bad ones skipped
+    warned = [r for r in caplog.records if r.levelname == "WARNING" and "skipped" in r.getMessage()]
+    assert {getattr(r, "file", None) for r in warned} == {name}
+    assert sorted(getattr(r, "line", 0) for r in warned) == [2, 3]
+    assert world.desk.accuracy()["live"]["reviewed"] == 1
+
+
+def test_a_log_with_a_bad_byte_still_reads(settings: Settings, masker: PiiMasker) -> None:
+    desk = World(settings, masker).desk
+    desk.reviews_file.write_bytes(b'{"rating": "rejected", "ticket_id": 3}\n\xff\xfe\n')
+    assert len(desk.review_entries()) == 1
+
+
+@pytest.mark.parametrize("state", ["posting", "post_failed", "posted"])
+def test_a_fetch_never_changes_a_reviewed_or_posting_ticket(
+    settings: Settings, masker: PiiMasker, monkeypatch: pytest.MonkeyPatch, state: State
+) -> None:
+    world, _ = drafted(settings, masker)
+    ticket = world.desk.tickets[1]
+    ticket.state, hash_before = state, ticket.source_hash
+    monkeypatch.setitem(TICKETS[0], "description_text", "Hi team, a different problem. Thanks.")
+    world.desk.fetch(77, MONDAY)
+    assert ticket.state == state and ticket.source_hash == hash_before
+    assert ticket.prepared is not None and ticket.prepared.source_hash != hash_before
+
+
+def test_a_post_failed_ticket_is_not_stale_after_a_changed_fetch(
+    settings: Settings, masker: PiiMasker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world, text = drafted(settings, masker)
+    world.fd.fail_notes = True
+    with pytest.raises(DeskError):
+        world.desk.approve(1, text)
+    error = world.desk.tickets[1].error
+    monkeypatch.setitem(TICKETS[0], "description_text", "Hi team, a different problem. Thanks.")
+    world.desk.fetch(77, MONDAY)
+    ticket = world.desk.tickets[1]
+    assert ticket.state == "post_failed" and ticket.error == error
+    world.fd.fail_notes = False
+    assert world.desk.retry_post(1) == 4001  # and the retry still works

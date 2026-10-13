@@ -18,7 +18,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
 from reply_assistant.desk import Desk, DeskError, TicketState
-from reply_assistant.drafting import REPLY_GREETING, REPLY_SIGNATURE
+from reply_assistant.drafting import REPLY_GREETING
 from reply_assistant.freshdesk import FreshdeskError
 from reply_assistant.markdown import to_html
 from reply_assistant.tickets import last_monday
@@ -56,6 +56,8 @@ REVIEW_COLUMNS = (
     "cost_usd",
 )
 FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")  # a spreadsheet would run a cell starting so
+UTF8_BOM = "\N{ZERO WIDTH NO-BREAK SPACE}"  # starts the CSV so that Excel reads it as UTF-8
+NO_DRAFT_REASON = "No usable draft"  # pre-filled in the reject box when the AI gave no text
 
 
 def percent(count: int, total: int) -> str:
@@ -106,6 +108,7 @@ def ticket_view(ticket: TicketState) -> dict[str, Any]:
     session = prepared.session if prepared else None
     draft = unmasked(ticket, latest.masked_reply) if latest else ""
     final = unmasked(ticket, ticket.final_masked) if ticket.final_masked else ""
+    no_draft = latest is not None and not latest.masked_reply  # nothing to approve, only to reject
     reviewed_at = (ticket.reviewed_at or "")[:16].replace("T", " ")
     return {
         **ticket_row(ticket),
@@ -114,9 +117,10 @@ def ticket_view(ticket: TicketState) -> dict[str, Any]:
         "attachments": prepared.view.attachments if prepared else 0,
         "attachment_names": prepared.view.attachment_names if prepared else (),
         "can_review": ticket.state == "ready" and prepared is not None and latest is not None,
-        # the edit box holds the whole draft; an unusable draft (no text) gets the fixed format
-        "edit_text": draft or f"{REPLY_GREETING}\n\n\n\n{REPLY_SIGNATURE}",
+        "no_draft": no_draft,
+        "edit_text": draft,  # the edit box holds the whole draft
         "reply_start": f"{REPLY_GREETING}\n\n",
+        "reason_start": NO_DRAFT_REASON if no_draft else "",
         "draft_html": Markup(to_html(draft)) if draft else None,
         "draft_masked": session is None,
         "final_html": Markup(to_html(final)) if final else None,
@@ -194,7 +198,7 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
         for entry in desk.review_entries():
             writer.writerow(safe_cell(entry.get(column)) for column in REVIEW_COLUMNS)
         return Response(
-            out.getvalue(),
+            UTF8_BOM + out.getvalue(),
             media_type="text/csv",
             headers={"Content-Disposition": 'attachment; filename="reviews.csv"'},
         )

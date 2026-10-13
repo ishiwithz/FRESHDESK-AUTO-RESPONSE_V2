@@ -84,6 +84,17 @@ def textarea(page: str, name: str) -> str:
     return html.unescape(found[1])
 
 
+BOM = "\ufeff"
+
+
+def csv_body(portal: Portal) -> str:
+    """reviews.csv as Excel gets it: it must open with a UTF-8 BOM. Returned without the BOM."""
+    reply = portal.client.get("/reviews.csv")
+    assert reply.content.startswith(BOM.encode("utf-8"))
+    assert reply.text.startswith(BOM)
+    return reply.text.removeprefix(BOM)
+
+
 def squash(page: str) -> str:
     """The visible text of a page, roughly: no tags, one space between words."""
     return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", page)).split())
@@ -211,18 +222,33 @@ def test_a_blocked_draft_shows_its_reason_above_the_edit_box(
     assert "Edit the draft or reject it" in r.text and portal.world.fd.notes == []
 
 
-def test_an_unusable_draft_gets_a_greeting_and_signature_to_fill_in(
+def test_an_unusable_draft_can_only_be_rejected_with_a_written_reply(
     settings: Settings, masker: PiiMasker
 ) -> None:
     portal = drafted_portal(settings, masker, "Hello,\n", GOOD)  # nothing but a greeting
     page = portal.page(1)
-    assert "Approve blocked: no usable draft" in page
-    skeleton = textarea(page, "text")
-    assert skeleton == "Hi,\n\n\n\nAI Auto Reply Agent"
-    r = portal.post("/tickets/1/approve", text=skeleton, follow=True)  # an untouched Approve
-    assert "between the greeting and the signature" in r.text
-    assert portal.world.fd.notes == [] and portal.world.desk.review_entries() == []
-    assert portal.world.desk.tickets[1].state == "ready"
+    assert "Approve blocked: no usable draft" in page and "write your reply" in page
+    assert 'action="/tickets/1/approve"' not in page and '<textarea name="text"' not in page
+    assert "Approve and post as private note" not in page
+    assert textarea(page, "reason") == "No usable draft"  # filled in for the reviewer
+    assert textarea(page, "reply") == "Hi,\n\n"  # the reply box keeps its greeting
+    assert 'action="/tickets/1/reject"' in page and "Reject and post my reply" in page
+    typed = "Hi,\n\nPlease open Payslip.\n\nAI Auto Reply Agent"
+    r = portal.post("/tickets/1/approve", text=typed, follow=True)  # a hand-made request
+    assert "There is no AI draft to approve" in r.text
+    desk = portal.world.desk
+    assert portal.world.fd.notes == [] and desk.review_entries() == []
+    assert desk.tickets[1].state == "ready" and desk.tickets[1].rating is None
+    r = portal.post("/tickets/1/reject", reason="No usable draft", reply=typed, follow=True)
+    assert r.status_code == 200 and len(portal.world.fd.notes) == 1
+    assert desk.tickets[1].rating == "rejected" and desk.tickets[1].state == "posted"
+    assert [e["rating"] for e in desk.review_entries()] == ["rejected"]
+
+
+def test_a_usable_draft_starts_with_an_empty_reason(portal: Portal) -> None:
+    page = portal.page(1)
+    assert textarea(page, "reason") == "" and "No usable draft" not in page
+    assert 'action="/tickets/1/approve"' in page
 
 
 @pytest.mark.parametrize(
@@ -357,7 +383,7 @@ def test_accuracy_line_and_csv(portal: Portal) -> None:
     assert "Demo: 0 reviewed" in squash(page) and 'href="/reviews.csv"' in page
     reply = portal.client.get("/reviews.csv")
     assert reply.headers["content-type"].startswith("text/csv")
-    csv_text = reply.text
+    csv_text = csv_body(portal)
     header = "at,ticket_id,demo,rating,draft_version,kind,confidence,reason_masked,note_id,cost_usd"
     assert csv_text.splitlines()[0] == header
     assert tuple(header.split(",")) == REVIEW_COLUMNS == tuple(desk.review_entries()[0])
@@ -372,7 +398,7 @@ def test_accuracy_line_before_any_review(portal: Portal) -> None:
     dash = "\N{EN DASH}"  # shown when there is nothing to divide by
     assert f"Pilot: 0 reviewed · as-is {dash} · with edits {dash} · rejected {dash}" in text
     assert "Demo: 0 reviewed" in text
-    csv_text = portal.client.get("/reviews.csv").text  # the header alone
+    csv_text = csv_body(portal)  # the header alone
     assert csv_text.count("\n") == 1 and csv_text.startswith("at,ticket_id,")
 
 
@@ -393,7 +419,7 @@ def test_percent_rounds_half_up(count: int, total: int, expected: str) -> None:
 
 def test_csv_cells_cannot_start_a_formula(portal: Portal) -> None:
     portal.post("/tickets/1/reject", reason="=1+1 is wrong", reply="Hi,\n\nx")
-    rows = list(csv.reader(io.StringIO(portal.client.get("/reviews.csv").text)))
+    rows = list(csv.reader(io.StringIO(csv_body(portal))))
     assert rows[1][7] == "'=1+1 is wrong"
     assert rows[1][0].startswith("20")  # other cells are untouched
 

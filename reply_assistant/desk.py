@@ -46,6 +46,9 @@ RATINGS = ("approved_as_is", "approved_with_edits", "rejected")
 STATE_VERSION = 2
 DRAFTABLE = ("fetched", "failed", "stale", "ready")  # the states a ticket is (re)drafted from
 REVIEWED = ("posted", "reviewed_demo")
+# a review was made or its note is on the way: a fetch never changes the ticket and a company
+# switch never drops it
+HELD = (*REVIEWED, "posting", "post_failed")
 
 type State = Literal[
     "fetched",
@@ -80,6 +83,12 @@ def has_content(text: str) -> bool:
     if lines and lines[-1] == drafting.REPLY_SIGNATURE:
         lines = lines[:-1]
     return bool("\n".join(lines).strip())
+
+
+def _kept(ticket: TicketState) -> bool:
+    """Whether a fetch must keep the ticket although it is not in the fetched company or week: a
+    demo ticket, a reviewed or posting one, and any ticket whose note is already in Freshdesk."""
+    return ticket.demo or ticket.note_id is not None or ticket.state in HELD
 
 
 def _posted_before(item: Any) -> TicketState | None:
@@ -247,11 +256,27 @@ class Desk:
             fh.write(json.dumps(entry) + "\n")
 
     def _read(self, file: Path) -> list[dict[str, Any]]:
+        """The lines of a JSONL log, oldest first. A line that cannot be read is skipped with a
+        warning: one damaged line must not take the page down."""
         with self._lock:
             if not file.is_file():
                 return []
-            lines = file.read_text(encoding="utf-8").splitlines()
-        return [json.loads(line) for line in lines if line.strip()]
+            lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+        entries: list[dict[str, Any]] = []
+        for number, line in enumerate(lines, start=1):
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                entry = None
+            if isinstance(entry, dict):
+                entries.append(entry)
+            else:
+                log.warning(
+                    "unreadable log line skipped", extra={"file": file.name, "line": number}
+                )
+        return entries
 
     def _audit(self, ticket: TicketState, body: str, result: str, **extra: Any) -> None:
         self._append(
@@ -360,10 +385,12 @@ class Desk:
             ids = week_ticket_ids(client, company, monday, self.settings.tz)
             with self._lock:
                 if (self.company_id, self.week) != (company.id, monday):
+                    # a reviewed ticket is kept whatever its company: dropping it would let a
+                    # later fetch load it as new and post a second note
                     self.tickets = {
                         k: t
                         for k, t in self.tickets.items()
-                        if t.company_id == company.id or t.demo
+                        if t.company_id == company.id or _kept(t)
                     }
                 self.company_id, self.week = company.id, monday
             directory = Directory(client)
@@ -375,8 +402,8 @@ class Desk:
             with self._lock:
                 for ticket_id in [k for k in self.tickets if k not in ids]:
                     old = self.tickets[ticket_id]
-                    if not (old.drafts or old.demo or old.note_id is not None):
-                        del self.tickets[ticket_id]  # a posted ticket is kept, even without drafts
+                    if not (old.drafts or _kept(old)):  # a reviewed ticket is kept, drafts or not
+                        del self.tickets[ticket_id]
         finally:
             client.close()
         log.info("fetched", extra={"company_id": company.id, "tickets": len(ids)})
@@ -396,14 +423,15 @@ class Desk:
                 )
             ticket.prepared = prepared
             ticket.status_name = view.status_name
-            if ticket.state in (*REVIEWED, "posting"):
-                pass  # reviewed or being posted: a refetch never changes the state
-            elif ticket.drafts and ticket.source_hash != prepared.source_hash:
-                ticket.state = "stale"
-                ticket.error = "the ticket changed since it was drafted; draft it again"
-            elif not ticket.drafts:
-                ticket.state = "waiting_on_client" if view.waiting_on_client else "fetched"
-            ticket.source_hash = prepared.source_hash
+            if ticket.state in HELD:
+                pass  # reviewed or being posted: a refetch changes neither the state nor the hash
+            else:
+                if ticket.drafts and ticket.source_hash != prepared.source_hash:
+                    ticket.state = "stale"
+                    ticket.error = "the ticket changed since it was drafted; draft it again"
+                elif not ticket.drafts:
+                    ticket.state = "waiting_on_client" if view.waiting_on_client else "fetched"
+                ticket.source_hash = prepared.source_hash
             if ticket.latest and ticket.latest.masked_reply:
                 ticket.warnings = drafting.warnings(prepared.session, ticket.latest.masked_reply)
 
@@ -496,11 +524,14 @@ class Desk:
             with self._lock:
                 if ticket.state not in DRAFTABLE:  # reviewed or being posted since it was queued
                     continue
+                version = ticket.latest.version + 1 if ticket.latest else 1
                 ticket.state, ticket.error = "drafting", None
                 ticket.drafts = []
                 ticket.clear_review()
             try:
-                made = drafting.draft(ticket.prepared, ai, self._searcher, self.settings)
+                made = drafting.draft(
+                    ticket.prepared, ai, self._searcher, self.settings, version=version
+                )
             except (AIError, FreshdeskError) as exc:
                 with self._lock:
                     ticket.state, ticket.error = "failed", str(exc)
@@ -575,6 +606,8 @@ class Desk:
             if ticket.prepared is None or ticket.latest is None:
                 raise DeskError("Fetch again first: the ticket is not loaded since the restart")
             session, draft = ticket.prepared.session, ticket.latest
+            if reason is None and not draft.masked_reply:  # "no usable draft": nothing to approve
+                raise DeskError("There is no AI draft to approve: reject it and write your reply")
             final = normalise_text(text)
             reason_text = (reason or "").strip()
             if reason is not None and not reason_text:
@@ -613,16 +646,14 @@ class Desk:
         """Post the final text as a private note. The ticket is in `posting`, which every other
         action refuses, so only one caller gets here. `posting` is saved first: if the portal
         stops during the call, the ticket reloads as `post_failed`, not as a ready draft that
-        could be approved (and posted) a second time. On success the audit line and the review
-        line are written; on a failure the review stays and the post can be retried."""
+        could be approved (and posted) a second time. As a last guard, a ticket that the audit
+        log already shows as posted gets that note back and nothing is sent. On a failure the
+        review stays and the post can be retried."""
         body = to_html(text)
         try:
             self._save()
-            client = self._freshdesk()
-            try:
-                note_id = client.add_private_note(ticket.id, body)
-            finally:
-                client.close()
+            earlier = self._audited_note(ticket.id)
+            note_id = earlier if earlier is not None else self._send_note(ticket.id, body)
         except Exception as exc:
             message = str(exc) or type(exc).__name__
             log.warning("note failed", extra={"ticket_id": ticket.id, "error": message})
@@ -632,16 +663,65 @@ class Desk:
             self._audit(ticket, body, "failed", http_status=status)
             self._save()
             raise DeskError(message) from exc
+        if earlier is not None:
+            self._adopt_note(ticket, earlier)
+            return earlier
         with self._lock:
             ticket.note_id = note_id
             ticket.posted_version = ticket.latest.version if ticket.latest else None
             ticket.state, ticket.error = "posted", None
-            self._audit(ticket, body, "posted", note_id=note_id)
-            self._log_review(ticket)
+        # The note is in Freshdesk now: nothing below may turn this into an error. The state is
+        # saved first; a log that cannot be written is reported and the rest still runs.
+        self._tolerating("state", ticket, self._save)
+        self._tolerating(
+            "audit", ticket, lambda: self._audit(ticket, body, "posted", note_id=note_id)
+        )
+        self._tolerating("review", ticket, lambda: self._log_review(ticket))
+        with self._lock:
             ticket.pending_text = None
-        self._save()
         log.info("note posted", extra={"ticket_id": ticket.id, "note_id": note_id})
         return note_id
+
+    def _send_note(self, ticket_id: int, body: str) -> int:
+        """The one Freshdesk write. A client that fails to close must not hide the result."""
+        client = self._freshdesk()
+        try:
+            return client.add_private_note(ticket_id, body)
+        finally:
+            try:
+                client.close()
+            except Exception:
+                log.exception("freshdesk client did not close", extra={"ticket_id": ticket_id})
+
+    def _audited_note(self, ticket_id: int) -> int | None:
+        """The id of the note the audit log says was posted to this ticket, if there is one."""
+        notes = [
+            e.get("note_id")
+            for e in self.audit_entries()
+            if e.get("ticket_id") == ticket_id and e.get("result") == "posted"
+        ]
+        return next((n for n in reversed(notes) if type(n) is int), None)
+
+    def _adopt_note(self, ticket: TicketState, note_id: int) -> None:
+        """The audit log already holds a posted note for this ticket (state.json had forgotten
+        it). The ticket becomes `posted` with that note; the text just typed was not posted, so
+        its review is dropped and no review line is written."""
+        with self._lock:
+            ticket.clear_review()
+            ticket.note_id, ticket.state, ticket.error = note_id, "posted", None
+        self._tolerating("state", ticket, self._save)
+        log.warning(
+            "ticket already has a posted note; nothing sent",
+            extra={"ticket_id": ticket.id, "note_id": note_id},
+        )
+
+    def _tolerating(self, what: str, ticket: TicketState, step: Callable[[], None]) -> None:
+        try:
+            step()
+        except Exception:
+            log.exception(
+                "note posted, but the %s could not be written", what, extra={"ticket_id": ticket.id}
+            )
 
     # ---- counters ------------------------------------------------------------------------
 
@@ -662,15 +742,18 @@ class Desk:
     def accuracy(self) -> dict[str, dict[str, Any]]:
         """The review figures from `reviews.jsonl`, for live tickets and demo tickets apart:
         how many were reviewed, how many got each rating, and each rating's share (0 to 1; empty
-        when nothing is reviewed)."""
+        when nothing is reviewed). A live ticket counts once, by its last line; a line without a
+        ticket id counts by itself. Every demo line counts: demo ids are reused after a restart."""
         entries = self.review_entries()
+        last_live: dict[object, dict[str, Any]] = {}
+        for number, entry in enumerate(entries):
+            if not entry.get("demo"):
+                ticket_id = entry.get("ticket_id")
+                last_live[ticket_id if type(ticket_id) is int else ("line", number)] = entry
+        demo_lines = [e for e in entries if e.get("demo")]
         out: dict[str, dict[str, Any]] = {}
-        for key, demo in (("live", False), ("demo", True)):
-            given = [
-                e["rating"]
-                for e in entries
-                if bool(e.get("demo")) is demo and e.get("rating") in RATINGS
-            ]
+        for key, counted in (("live", list(last_live.values())), ("demo", demo_lines)):
+            given = [e["rating"] for e in counted if e.get("rating") in RATINGS]
             counts = {r: given.count(r) for r in RATINGS}
             shares = {r: counts[r] / len(given) for r in RATINGS} if given else {}
             out[key] = {"reviewed": len(given), **counts, "shares": shares}

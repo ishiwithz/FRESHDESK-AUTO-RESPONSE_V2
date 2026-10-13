@@ -136,13 +136,15 @@ def answer(reply: str, sections: list[str] | None = None, kind: str = "how_to") 
     )
 
 
-def make_settings(tmp: Path) -> Settings:
+def make_settings(tmp: Path, companies: tuple[str, ...] = (COMPANY["name"],)) -> Settings:
+    """Settings for the tests; `companies` are the REPLY_COMPANIES (COMPANY by default, add OTHER
+    for a test that switches company)."""
     return Settings(  # type: ignore[call-arg]
         _env_file=None,
         database_url="postgresql://x",
         freshdesk_domain="demo.freshdesk.com",
         freshdesk_api_key="k",
-        reply_companies=["Freshdesk Auto Response"],
+        reply_companies=list(companies),
         reply_data_dir=tmp / "reply",
         draft_price_input_per_mtok=2.0,
         draft_price_output_per_mtok=8.0,

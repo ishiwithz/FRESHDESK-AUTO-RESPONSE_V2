@@ -205,11 +205,12 @@
             <div class="draft">{{ selected.draft_html }}</div></details>
           {% endif %}
         {% elif selected.can_review %}
-          {% if t.latest.blocked %}<p class="blocked">Approve blocked: {{ t.latest.blocked }}</p>{% endif %}
+          {% if t.latest.blocked %}<p class="blocked">Approve blocked: {{ t.latest.blocked }}{% if selected.no_draft %}. There is nothing to approve: reject it and write your reply below.{% endif %}</p>{% endif %}
           {% if t.warnings %}
           <div class="warn"><b>Check these values</b> (new in the draft, usually examples):
             {% for kind, value in t.warnings %}<br>{{ kind }}: <mark>{{ value }}</mark>{% endfor %}</div>
           {% endif %}
+          {% if not selected.no_draft %}
           <form class="stack" method="post" action="/tickets/{{ t.id }}/approve" onsubmit="this.querySelector('button').disabled=true">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <label for="edit-text">Reply to post. Change it if needed.</label>
@@ -217,6 +218,7 @@
             <p class="help">**text** is shown bold. Start a line with "- " or "1. " for a list.</p>
             <button>{% if t.demo %}Approve (demo, not posted){% else %}Approve and post as private note{% endif %}</button>
           </form>
+          {% endif %}
         {% elif selected.draft_html %}
           <div class="draft">{{ selected.draft_html }}</div>
           {% if selected.draft_masked %}<p class="muted">Shown masked, as stored.</p>{% endif %}
@@ -241,7 +243,7 @@
           <form class="stack" method="post" action="/tickets/{{ t.id }}/reject" onsubmit="this.querySelector('button').disabled=true">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <label for="reject-reason">Why is the draft wrong? (masked before it is stored)</label>
-            <textarea name="reason" id="reject-reason" rows="3" required></textarea>
+            <textarea name="reason" id="reject-reason" rows="3" required>{{ selected.reason_start }}</textarea>
             <label for="reject-reply">Your reply, posted instead of the draft</label>
             <textarea name="reply" id="reject-reply" rows="8" required>{{ selected.reply_start }}</textarea>
             <button class="danger">{% if t.demo %}Reject (demo, not posted){% else %}Reject and post my reply{% endif %}</button>
