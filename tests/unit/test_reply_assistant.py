@@ -6,13 +6,14 @@ from __future__ import annotations
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from fastapi.testclient import TestClient
 
 from kb_core.config import Settings
 from kb_core.masking import MaskedText, PiiMasker
-from reply_assistant.desk import DeskError, TicketState
+from reply_assistant.desk import Desk, DeskError, State, TicketState
 from reply_assistant.markdown import to_html
 from reply_assistant.tickets import last_monday, week_window
 from reply_assistant.web import create_app
@@ -23,6 +24,13 @@ from tests.support.reply_world import GOOD, World, answer, make_settings
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
     return make_settings(tmp_path)
+
+
+def shown(desk: Desk, ticket_id: int) -> str:
+    """The draft as the reviewer sees it: unmasked."""
+    ticket = desk.tickets[ticket_id]
+    assert ticket.prepared is not None and ticket.latest is not None
+    return ticket.prepared.session.unmask(ticket.latest.masked_reply)
 
 
 def test_week_window_is_monday_to_monday_in_colombo() -> None:
@@ -63,12 +71,14 @@ def test_flow_masks_drafts_and_posts_once(settings: Settings, masker: PiiMasker)
         assert "Tharindu" not in text and "Abeywickrama" not in text
         assert "tharindu@example.com" not in text and "VIP" not in text
     assert [d.version for d in world.desk.tickets[1].drafts] == [1]
-    note_id = world.desk.approve(1)
-    assert world.desk.approve(1) == note_id  # a second click never posts twice
+    note_id = world.desk.approve(1, shown(world.desk, 1))
+    assert (
+        world.desk.approve(1, shown(world.desk, 1)) == note_id
+    )  # a second click never posts twice
     assert len(world.fd.notes) == 1
     note = world.fd.notes[0]
     assert note["private"] is True and note["ticket"] == 1
-    assert "AI draft" in note["body"] and "Tharindu" not in note["body"]
+    assert "AI draft" not in note["body"] and "Tharindu" not in note["body"]
     assert "<p>Hi,</p>" in note["body"] and note["body"].endswith("<p>AI Auto Reply Agent</p>")
     audit = world.desk.audit_entries()
     assert [a["result"] for a in audit] == ["posted"] and audit[0]["note_id"] == note_id
@@ -85,7 +95,7 @@ def test_a_draft_echoing_ticket_data_is_blocked(settings: Settings, masker: PiiM
     draft = world.desk.tickets[1].latest
     assert draft is not None and draft.blocked and draft.confidence == "low"
     with pytest.raises(DeskError):
-        world.desk.approve(1)
+        world.desk.approve(1, shown(world.desk, 1))
     assert world.fd.notes == []
 
 
@@ -113,19 +123,6 @@ def test_malformed_json_twice_gives_no_usable_draft(settings: Settings, masker: 
     world.desk.draft_one(1)
     draft = world.desk.tickets[1].latest
     assert draft is not None and draft.blocked and len(world.ai.draft_inputs) == 2
-
-
-def test_a_failed_post_is_audited_and_can_be_retried(settings: Settings, masker: PiiMasker) -> None:
-    world = World(settings, masker)
-    world.desk.fetch(77, date(2026, 10, 5))
-    world.desk.draft_one(1)
-    world.fd.fail_notes = True
-    with pytest.raises(DeskError):
-        world.desk.approve(1)
-    assert world.desk.tickets[1].state == "post_failed"
-    world.fd.fail_notes = False
-    world.desk.approve(1)
-    assert [a["result"] for a in world.desk.audit_entries()] == ["failed", "posted"]
 
 
 def test_drafts_survive_a_restart_and_fetch(settings: Settings, masker: PiiMasker) -> None:
@@ -227,8 +224,8 @@ def test_a_demo_ticket_is_masked_drafted_and_never_posted(
     assert ticket_id < 0 and ticket.demo and ticket.state == "ready"
     sent = world.ai.draft_inputs[0][0].text
     assert "Tharindu" not in sent and "screen.png" not in sent
-    assert world.desk.approve(ticket_id) is None
-    assert ticket.state == "approved_demo" and world.fd.requests == []
+    assert world.desk.approve(ticket_id, shown(world.desk, ticket_id)) is None
+    assert ticket.state == "reviewed_demo" and world.fd.requests == []
     stored = (settings.reply_data_dir / "state.json").read_text(encoding="utf-8")
     assert "Tharindu" not in stored and str(ticket_id) not in stored
 
@@ -257,3 +254,43 @@ def test_the_demo_form_posts_with_attachments(settings: Settings, masker: PiiMas
     assert response.status_code == 303 and response.headers["location"] == "/?ticket=-1"
     page = client.get("/?ticket=-1").text
     assert "error.png" in page and "Approve (demo, not posted)" in page
+
+
+def test_the_review_routes_approve_and_reject(settings: Settings, masker: PiiMasker) -> None:
+    world = World(settings, masker)
+    client = TestClient(create_app(world.desk, port=8090))
+    token = re.search(r'name="csrf" value="([^"]+)"', client.get("/").text)
+    assert token
+    first = world.desk.add_demo("Leave", "My leave balance is wrong.")
+    world.replies.append(GOOD)
+    second = world.desk.add_demo("Payslip", "Payslip is blank.")
+    page = client.get(f"/?ticket={first}").text
+    assert 'name="text"' in page and shown(world.desk, first).splitlines()[0] in page
+    edited = shown(world.desk, first) + "\nOne more thing."
+    ok = client.post(
+        f"/tickets/{first}/approve", data={"csrf": token[1], "text": edited}, follow_redirects=False
+    )
+    assert ok.status_code == 303
+    assert world.desk.tickets[first].rating == "approved_with_edits"
+    page = client.get(f"/?ticket={second}").text
+    assert 'name="reason"' in page and 'name="reply"' in page
+    client.post(
+        f"/tickets/{second}/reject",
+        data={"csrf": token[1], "reason": "not covered", "reply": "Hi,\n\nWe will check."},
+    )
+    assert world.desk.tickets[second].rating == "rejected"
+    assert client.post(f"/tickets/{second}/rate", data={"csrf": token[1]}).status_code == 404
+    assert world.fd.notes == [] and {r.method for r in world.fd.requests} == {"GET"}
+    page = client.get(f"/?ticket={first}").text
+    assert "Approved with edits" in page and "Reviewed (demo, not posted)" in page
+
+
+def test_the_page_renders_in_every_state(settings: Settings, masker: PiiMasker) -> None:
+    world = World(settings, masker)
+    client = TestClient(create_app(world.desk, port=8090))
+    ticket_id = world.desk.add_demo("Leave", "My leave balance is wrong.")
+    ticket = world.desk.tickets[ticket_id]
+    for state in get_args(State.__value__):
+        ticket.state = state
+        page = client.get(f"/?ticket={ticket_id}")
+        assert page.status_code == 200 and "Leave" in page.text

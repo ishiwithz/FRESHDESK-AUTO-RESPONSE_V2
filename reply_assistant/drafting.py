@@ -186,9 +186,9 @@ def check(
         confidence = "check"
     blocked = None
     if any(leak.echo or leak.layer == 1 for leak in session.find_leaks(out.reply)):
-        blocked = "draft contains personal data from the ticket; rewrite"
+        blocked = "draft contains personal data from the ticket; edit or reject it"
     elif session.stray_placeholders(out.reply):
-        blocked = "draft holds a placeholder the ticket never had; rewrite"
+        blocked = "draft holds a placeholder the ticket never had; edit or reject it"
     if blocked:
         confidence = "low"
     fixed = out.model_copy(update={"guide_sections_used": used, "confidence": confidence})

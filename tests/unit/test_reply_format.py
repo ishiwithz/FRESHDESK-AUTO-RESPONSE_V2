@@ -68,7 +68,7 @@ def test_a_reply_with_no_body_is_blocked(settings: Settings, masker: PiiMasker, 
     assert latest is not None and latest.masked_reply == ""
     assert latest.blocked == "no usable draft" and latest.confidence == "low"
     with pytest.raises(DeskError):
-        world.desk.approve(1)
+        world.desk.approve(1, "")
     assert world.fd.notes == []
 
 

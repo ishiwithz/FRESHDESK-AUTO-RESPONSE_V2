@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from reply_assistant.desk import RATINGS, Desk, DeskError, TicketState
+from reply_assistant.desk import Desk, DeskError, TicketState
 from reply_assistant.freshdesk import FreshdeskError
 from reply_assistant.markdown import to_html
 from reply_assistant.tickets import last_monday
@@ -27,16 +27,18 @@ STATE_LABELS = {
     "waiting_on_client": "Waiting on client",
     "drafting": "Drafting…",
     "ready": "Draft ready",
-    "rewriting": "Rewriting…",
     "posting": "Posting…",
     "posted": "Approved → Posted ✓",
     "post_failed": "Post failed",
-    "write_manually": "Write manually",
     "failed": "Draft failed",
     "stale": "Changed — draft again",
-    "approved_demo": "Approved (demo, not posted)",
+    "reviewed_demo": "Reviewed (demo, not posted)",
 }
-RATING_LABELS = {"usable": "Usable as is", "small_edits": "Small edits", "not_usable": "Not usable"}
+RATING_LABELS = {
+    "approved_as_is": "Approved as-is",
+    "approved_with_edits": "Approved with edits",
+    "rejected": "Rejected",
+}
 
 
 def create_app(desk: Desk, *, port: int) -> FastAPI:
@@ -71,9 +73,10 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
         prepared = ticket.prepared
         session = prepared.session if prepared else None
         latest = ticket.latest
-        reply_html = None
+        reply_html, draft_text = None, ""
         if latest is not None and session is not None and latest.masked_reply:
-            reply_html = Markup(to_html(session.unmask(latest.masked_reply)))
+            draft_text = session.unmask(latest.masked_reply)
+            reply_html = Markup(to_html(draft_text))
         versions = []
         for d in ticket.drafts:
             unmasked = session.unmask(d.masked_reply) if session else d.masked_reply
@@ -87,6 +90,7 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
             "attachments": prepared.view.attachments if prepared else 0,
             "attachment_names": prepared.view.attachment_names if prepared else (),
             "reply_html": reply_html,
+            "draft_text": draft_text,
             "notes": session.unmask(latest.notes) if latest and session else "",
             "versions": versions,
         }
@@ -117,7 +121,6 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
                 "counters": desk.counters(),
                 "tickets": [view(t) for t in tickets],
                 "selected": view(selected) if selected else None,
-                "ratings": [(r, RATING_LABELS[r]) for r in RATINGS],
                 "rating_labels": RATING_LABELS,
                 "to_draft": len(desk.to_draft()),
             },
@@ -171,25 +174,21 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
         return back(ticket_id)
 
     @app.post("/tickets/{ticket_id}/approve", dependencies=guarded)
-    def approve(ticket_id: int) -> Any:
+    def approve(ticket_id: int, text: Annotated[str, Form()] = "") -> Any:
         try:
-            desk.approve(ticket_id)
+            desk.approve(ticket_id, text)
         except DeskError as exc:
             return back(ticket_id, str(exc))
         return back(ticket_id)
 
     @app.post("/tickets/{ticket_id}/reject", dependencies=guarded)
-    def reject(ticket_id: int, comment: Annotated[str, Form()] = "") -> Any:
+    def reject(
+        ticket_id: int,
+        reason: Annotated[str, Form()] = "",
+        reply: Annotated[str, Form()] = "",
+    ) -> Any:
         try:
-            desk.reject(ticket_id, comment)
-        except DeskError as exc:
-            return back(ticket_id, str(exc))
-        return back(ticket_id)
-
-    @app.post("/tickets/{ticket_id}/rate", dependencies=guarded)
-    def rate(ticket_id: int, rating: Annotated[str, Form()]) -> Any:
-        try:
-            desk.rate(ticket_id, rating)
+            desk.reject(ticket_id, reason, reply)
         except DeskError as exc:
             return back(ticket_id, str(exc))
         return back(ticket_id)

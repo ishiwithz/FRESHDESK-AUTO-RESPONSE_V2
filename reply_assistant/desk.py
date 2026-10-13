@@ -1,9 +1,13 @@
-"""The reply desk: tickets of the demo company, their drafts, approvals and the audit log.
+"""The reply desk: tickets of the demo company, their drafts, reviews and the logs.
 
-Disk holds masked text only (spec section 4.4): `state.json` (drafts, statuses, ratings) and the
-append-only `audit.jsonl` of Freshdesk writes. The mask sessions, which hold the real values, live
-in memory; after a restart, Fetch rebuilds them and keeps a ticket's drafts when its masked text
-is unchanged.
+Disk holds masked text only (spec section 4.4): `state.json` (version 2: drafts, statuses and the
+review of each ticket), the append-only `reviews.jsonl` (one line per finished review, the source of
+the accuracy figures) and the append-only `audit.jsonl` of Freshdesk writes. The mask sessions,
+which hold the real values, live in memory; after a restart, Fetch rebuilds them and keeps a
+ticket's drafts when its masked text is unchanged.
+
+A reviewer approves a draft (as it is or edited) or rejects it with a reason and their own reply.
+Either way the final text is posted as one private note, once, and rated automatically.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from typing import Any, Literal
 from kb_core.ai import AIClient, AIError
 from kb_core.config import Settings
 from kb_core.masking import PiiMasker
+from kb_core.masking.engine import PLACEHOLDER_RE
 from kb_core.masking.known import KnownValues
 from reply_assistant import drafting
 from reply_assistant.drafting import Draft, Prepared, Searcher
@@ -37,28 +42,33 @@ from reply_assistant.tickets import (
 
 log = logging.getLogger(__name__)
 
-NOTE_LABEL = "AI draft, approved for engineer use. Check before sending to the client."
-MAX_REJECTIONS = 3
-RATINGS = ("usable", "small_edits", "not_usable")
+RATINGS = ("approved_as_is", "approved_with_edits", "rejected")
+STATE_VERSION = 2
+DRAFTABLE = ("fetched", "failed", "stale", "ready")  # the states a ticket is (re)drafted from
+REVIEWED = ("posted", "reviewed_demo")
 
 type State = Literal[
     "fetched",
     "waiting_on_client",
     "drafting",
     "ready",
-    "rewriting",
     "posting",
     "posted",
     "post_failed",
-    "write_manually",
     "failed",
     "stale",
-    "approved_demo",
+    "reviewed_demo",
 ]
 
 
 class DeskError(RuntimeError):
     """An action that cannot be done now; the message is shown on the page."""
+
+
+def normalise_text(text: str) -> str:
+    """CRLF as LF, no trailing spaces on a line, no blank edges: a browser's textarea sends CRLF and
+    may add or drop trailing whitespace, which must not make an unchanged draft look edited."""
+    return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").split("\n")).strip()
 
 
 @dataclass
@@ -70,8 +80,10 @@ class TicketState:
     created_at: str
     state: State = "fetched"
     drafts: list[Draft] = field(default_factory=list)
-    rejections: int = 0
-    rating: str | None = None  # of the first draft
+    rating: str | None = None  # one of RATINGS, set when the reviewer decides
+    final_masked: str | None = None  # the reviewer's final text, masked
+    reason_masked: str | None = None  # why a draft was rejected, masked
+    reviewed_at: str | None = None
     note_id: int | None = None
     posted_version: int | None = None
     source_hash: str = ""
@@ -80,13 +92,14 @@ class TicketState:
     # memory only, never stored
     prepared: Prepared | None = field(default=None, repr=False)
     warnings: list[tuple[str, str]] = field(default_factory=list, repr=False)
+    pending_text: str | None = field(default=None, repr=False)  # the final text until it is posted
 
     @property
     def latest(self) -> Draft | None:
         return self.drafts[-1] if self.drafts else None
 
     def stored(self) -> dict[str, Any]:
-        skip = {"prepared", "warnings", "drafts"}
+        skip = {"prepared", "warnings", "drafts", "pending_text"}
         data = {f.name: getattr(self, f.name) for f in fields(self) if f.name not in skip}
         data["drafts"] = [asdict(d) for d in self.drafts]
         return data
@@ -98,10 +111,14 @@ class TicketState:
             Draft(**{k: v for k, v in d.items() if k in known}) for d in data.pop("drafts", [])
         ]
         state = cls(**data, drafts=drafts)
-        if state.state in ("drafting", "rewriting", "posting"):
-            state.state = "failed" if state.state != "posting" else "post_failed"
+        if state.state in ("drafting", "posting"):
+            state.state = "failed" if state.state == "drafting" else "post_failed"
             state.error = "interrupted by a restart"
         return state
+
+    def clear_review(self) -> None:
+        self.rating = self.final_masked = self.reason_masked = self.reviewed_at = None
+        self.pending_text = None
 
 
 class Desk:
@@ -142,10 +159,22 @@ class Desk:
     def audit_file(self) -> Path:
         return self._dir / "audit.jsonl"
 
+    @property
+    def reviews_file(self) -> Path:
+        return self._dir / "reviews.jsonl"
+
     def _load(self) -> None:
         if not self._state_file.is_file():
             return
-        data = json.loads(self._state_file.read_text(encoding="utf-8"))
+        try:
+            data = json.loads(self._state_file.read_text(encoding="utf-8"))
+        except ValueError:
+            data = None
+        if not isinstance(data, dict) or data.get("version") != STATE_VERSION:
+            # a file of the demo version (or a damaged one): set it aside, start empty
+            self._state_file.replace(self._dir / "state.v1.json")
+            log.warning("state file is not version %s; set aside as state.v1.json", STATE_VERSION)
+            return
         self.company_id = data.get("company_id")
         self.week = date.fromisoformat(data["week"]) if data.get("week") else None
         for item in data.get("tickets", []):
@@ -153,33 +182,68 @@ class Desk:
             self.tickets[ticket.id] = ticket
 
     def _save(self) -> None:
-        with self._lock:
+        with self._lock:  # one writer at a time: the page and the worker both save
             data = {
+                "version": STATE_VERSION,
                 "company_id": self.company_id,
                 "week": self.week.isoformat() if self.week else None,
                 "tickets": [t.stored() for t in self.tickets.values() if not t.demo],
             }
-        tmp = self._state_file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
-        tmp.replace(self._state_file)
+            tmp = self._state_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+            tmp.replace(self._state_file)
 
-    def _audit(self, ticket: TicketState, body: str, result: str, **extra: Any) -> None:
-        entry = {
-            "at": datetime.now(UTC).isoformat(),
-            "ticket_id": ticket.id,
-            "draft_version": ticket.latest.version if ticket.latest else None,
-            "body_sha256": hashlib.sha256(body.encode()).hexdigest(),
-            "result": result,
-            **extra,
-        }
-        with self.audit_file.open("a", encoding="utf-8") as fh:
+    def _append(self, file: Path, entry: dict[str, Any]) -> None:
+        with self._lock, file.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry) + "\n")
 
-    def audit_entries(self) -> list[dict[str, Any]]:
-        if not self.audit_file.is_file():
-            return []
-        lines = self.audit_file.read_text(encoding="utf-8").splitlines()
+    def _read(self, file: Path) -> list[dict[str, Any]]:
+        with self._lock:
+            if not file.is_file():
+                return []
+            lines = file.read_text(encoding="utf-8").splitlines()
         return [json.loads(line) for line in lines if line.strip()]
+
+    def _audit(self, ticket: TicketState, body: str, result: str, **extra: Any) -> None:
+        self._append(
+            self.audit_file,
+            {
+                "at": datetime.now(UTC).isoformat(),
+                "ticket_id": ticket.id,
+                "draft_version": ticket.latest.version if ticket.latest else None,
+                "rating": ticket.rating,
+                "body_sha256": hashlib.sha256(body.encode()).hexdigest(),
+                "result": result,
+                **extra,
+            },
+        )
+
+    def audit_entries(self) -> list[dict[str, Any]]:
+        return self._read(self.audit_file)
+
+    def _log_review(self, ticket: TicketState) -> None:
+        """One masked line for a finished review: a live ticket's note is posted, or a demo
+        ticket's review is done. Called once per ticket."""
+        draft = ticket.latest
+        self._append(
+            self.reviews_file,
+            {
+                "at": ticket.reviewed_at,
+                "ticket_id": ticket.id,
+                "demo": ticket.demo,
+                "rating": ticket.rating,
+                "draft_version": draft.version if draft else None,
+                "kind": draft.kind if draft else None,
+                "confidence": draft.confidence if draft else None,
+                "reason_masked": ticket.reason_masked,
+                "note_id": ticket.note_id,
+                "cost_usd": draft.cost_usd if draft else None,
+            },
+        )
+
+    def review_entries(self) -> list[dict[str, Any]]:
+        """The lines of `reviews.jsonl`, oldest first."""
+        return self._read(self.reviews_file)
 
     # ---- jobs ----------------------------------------------------------------------------
 
@@ -283,7 +347,7 @@ class Desk:
             ticket.prepared = prepared
             ticket.status_name = view.status_name
             if ticket.drafts and ticket.source_hash != prepared.source_hash:
-                if ticket.state not in ("posted",):
+                if ticket.state not in ("posted", "posting", "reviewed_demo"):
                     ticket.state = "stale"
                     ticket.error = "the ticket changed since it was drafted; draft it again"
             elif not ticket.drafts:
@@ -364,11 +428,14 @@ class Desk:
         return self._run("Drafting", lambda: self._draft_many(todo))
 
     def draft_one(self, ticket_id: int) -> Future[None] | None:
+        """Draft a ticket, or draft it again while it is `ready`. Not after a review."""
         ticket = self._ticket(ticket_id)
+        if ticket.state in (*REVIEWED, "posting", "post_failed"):
+            raise DeskError("This ticket has been reviewed and cannot be drafted again")
+        if ticket.state not in DRAFTABLE:
+            raise DeskError("This ticket cannot be drafted now")
         if ticket.prepared is None:
             raise DeskError("Fetch again first: the ticket is not loaded since the restart")
-        if ticket.state in ("posted", "posting", "write_manually"):
-            raise DeskError("This ticket cannot be drafted again")
         return self._run(f"Drafting #{ticket_id}", lambda: self._draft_many([ticket]))
 
     def _draft_many(self, tickets: list[TicketState]) -> None:
@@ -376,8 +443,11 @@ class Desk:
         for ticket in tickets:
             assert ticket.prepared is not None
             with self._lock:
+                if ticket.state not in DRAFTABLE:  # reviewed or being posted since it was queued
+                    continue
                 ticket.state, ticket.error = "drafting", None
-                ticket.drafts, ticket.rejections, ticket.rating = [], 0, None
+                ticket.drafts = []
+                ticket.clear_review()
             try:
                 made = drafting.draft(ticket.prepared, ai, self._searcher, self.settings)
             except (AIError, FreshdeskError) as exc:
@@ -400,59 +470,118 @@ class Desk:
 
     # ---- review --------------------------------------------------------------------------
 
-    def reject(self, ticket_id: int, comment: str) -> Future[None] | None:
-        raise DeskError("Rejecting is rebuilt in Task 2")
+    def approve(self, ticket_id: int, text: str) -> int | None:
+        """Post `text`, the reviewer's final reply, as a private note, once. The rating is
+        `approved_as_is` when it equals the draft (ignoring line ends and trailing spaces),
+        otherwise `approved_with_edits`. Returns the note id; a demo ticket is only marked
+        reviewed (it is not in Freshdesk) and returns None. A ticket already reviewed returns its
+        note id again and posts nothing."""
+        return self._finish(self._ticket(ticket_id), text, None)
 
-    def rate(self, ticket_id: int, rating: str) -> None:
-        if rating not in RATINGS:
-            raise DeskError("Unknown rating")
-        ticket = self._ticket(ticket_id)
-        if not ticket.drafts:
-            raise DeskError("Nothing to rate yet")
-        with self._lock:
-            ticket.rating = rating
-        self._save()
+    def reject(self, ticket_id: int, reason: str, reply: str) -> int | None:
+        """Reject the draft: post the reviewer's own `reply` as the private note, and keep the
+        `reason` (masked) in the review log. Needs both. A ticket already reviewed is refused."""
+        return self._finish(self._ticket(ticket_id), reply, reason)
 
-    def note_html(self, ticket: TicketState) -> str:
-        """The note body: the label line and the unmasked draft as HTML."""
-        assert ticket.prepared is not None and ticket.latest is not None
-        reply = ticket.prepared.session.unmask(ticket.latest.masked_reply)
-        return f"<p><em>{NOTE_LABEL}</em></p>{to_html(reply)}"
-
-    def approve(self, ticket_id: int) -> int | None:
-        """Post the latest draft as a private note, once. Returns the note id; a demo ticket is
-        only marked approved (it is not in Freshdesk) and returns None."""
+    def retry_post(self, ticket_id: int) -> int | None:
+        """Post the saved review of a ticket whose post failed. After a restart the text is gone
+        (it was never stored unmasked), so the ticket goes back to `ready` for a new review."""
         ticket = self._ticket(ticket_id)
         with self._lock:
-            if ticket.note_id is not None:
+            if ticket.state in REVIEWED:
                 return ticket.note_id
-            draft = ticket.latest
-            if ticket.state != "ready" and ticket.state != "post_failed":
-                raise DeskError("Only a ready draft can be approved")
-            if draft is None or draft.blocked:
-                raise DeskError(f"Approve is blocked: {draft.blocked if draft else 'no draft'}")
-            if ticket.prepared is None:
+            if ticket.state == "posting":
+                raise DeskError("This ticket is being posted")
+            if ticket.state != "post_failed":
+                raise DeskError("There is no failed post to retry")
+            text = ticket.pending_text
+            if text is None:
+                ticket.clear_review()
+                ticket.state, ticket.error = "ready", None
+                raise DeskError(
+                    "The page restarted before this was posted: review the ticket again"
+                )
+            ticket.state, ticket.error = "posting", None
+        return self._post_note(ticket, text)
+
+    def _finish(self, ticket: TicketState, text: str, reason: str | None) -> int | None:
+        """The one review path: `reason` is None for an approval, the reason for a rejection.
+        Under the lock the review is checked and recorded and the ticket moves to `posting` (or,
+        for a demo ticket, `reviewed_demo`); no other review, retry or redraft can start from
+        there, so a live ticket is posted by one caller only."""
+        with self._lock:
+            if ticket.state in REVIEWED:
+                if reason is not None:
+                    raise DeskError("Already reviewed")
+                return ticket.note_id
+            if ticket.state == "posting":
+                raise DeskError("This ticket is being posted")
+            if ticket.state == "post_failed":
+                raise DeskError("The post failed earlier: use Retry post")
+            if ticket.state != "ready":
+                raise DeskError("Only a ready draft can be reviewed")
+            if ticket.prepared is None or ticket.latest is None:
                 raise DeskError("Fetch again first: the ticket is not loaded since the restart")
+            session, draft = ticket.prepared.session, ticket.latest
+            final = normalise_text(text)
+            reason_text = (reason or "").strip()
+            if reason is not None and not reason_text:
+                raise DeskError("Say why the draft is rejected")
+            if not final:
+                raise DeskError(
+                    "Write the reply first" if reason is not None else "The reply is empty"
+                )
+            if reason is not None:
+                rating = "rejected"
+            else:
+                unchanged = final == normalise_text(session.unmask(draft.masked_reply))
+                if draft.blocked and unchanged:
+                    raise DeskError(f"Edit the draft or reject it: {draft.blocked}")
+                rating = "approved_as_is" if unchanged else "approved_with_edits"
+            if PLACEHOLDER_RE.search(final) or session.stray_placeholders(final):
+                raise DeskError(
+                    "The reply holds a masked placeholder: remove it or write the value"
+                )
+            ticket.rating, ticket.error = rating, None
+            ticket.reviewed_at = datetime.now(UTC).isoformat()
+            ticket.final_masked = session.mask(final).text
+            ticket.reason_masked = session.mask(reason_text).text if reason is not None else None
+            ticket.pending_text = final
             if ticket.demo:
-                ticket.state, ticket.posted_version = "approved_demo", draft.version
+                ticket.state, ticket.posted_version = "reviewed_demo", draft.version
+                self._log_review(ticket)
+                ticket.pending_text = None
                 return None
             ticket.state = "posting"
-        body = self.note_html(ticket)
-        client = self._freshdesk()
+        return self._post_note(ticket, final)
+
+    def _post_note(self, ticket: TicketState, text: str) -> int:
+        """Post the final text as a private note. The ticket is in `posting`, which every other
+        action refuses, so only one caller gets here. On success the audit line and the review
+        line are written; on a failure the review stays and the post can be retried."""
+        body = to_html(text)
         try:
-            note_id = client.add_private_note(ticket.id, body)
-        except FreshdeskError as exc:
+            client = self._freshdesk()
+            try:
+                note_id = client.add_private_note(ticket.id, body)
+            finally:
+                client.close()
+        except Exception as exc:
+            message = str(exc) or type(exc).__name__
+            log.warning("note failed", extra={"ticket_id": ticket.id, "error": message})
             with self._lock:
-                ticket.state, ticket.error = "post_failed", str(exc)
-            self._audit(ticket, body, "failed", http_status=exc.status_code)
+                ticket.state, ticket.error = "post_failed", message
+            status = exc.status_code if isinstance(exc, FreshdeskError) else None
+            self._audit(ticket, body, "failed", http_status=status)
             self._save()
-            raise DeskError(str(exc)) from exc
-        finally:
-            client.close()
+            raise DeskError(message) from exc
         with self._lock:
-            ticket.note_id, ticket.posted_version = note_id, draft.version
+            ticket.note_id = note_id
+            ticket.posted_version = ticket.latest.version if ticket.latest else None
             ticket.state, ticket.error = "posted", None
-        self._audit(ticket, body, "posted", note_id=note_id)
+            self._audit(ticket, body, "posted", note_id=note_id)
+            self._log_review(ticket)
+            ticket.pending_text = None
         self._save()
         log.info("note posted", extra={"ticket_id": ticket.id, "note_id": note_id})
         return note_id
@@ -463,14 +592,29 @@ class Desk:
         tickets = list(self.tickets.values())
         drafts = [d for t in tickets for d in t.drafts]
         costs = [d.cost_usd for d in drafts if d.cost_usd is not None]
-        ratings = [t.rating for t in tickets if t.rating]
         return {
             "tickets": len(tickets),
             "drafted": sum(1 for t in tickets if t.drafts),
             "posted": sum(1 for t in tickets if t.state == "posted"),
-            "approved_demo": sum(1 for t in tickets if t.state == "approved_demo"),
-            "rejected": sum(t.rejections for t in tickets),
+            "reviewed": sum(1 for t in tickets if t.state == "posted" and not t.demo),
+            "reviewed_demo": sum(1 for t in tickets if t.state == "reviewed_demo"),
             "waiting": sum(1 for t in tickets if t.state == "waiting_on_client"),
             "avg_cost": sum(costs) / len(costs) if costs else None,
-            "ratings": {r: ratings.count(r) for r in RATINGS},
         }
+
+    def accuracy(self) -> dict[str, dict[str, Any]]:
+        """The review figures from `reviews.jsonl`, for live tickets and demo tickets apart:
+        how many were reviewed, how many got each rating, and each rating's share (0 to 1; empty
+        when nothing is reviewed)."""
+        entries = self.review_entries()
+        out: dict[str, dict[str, Any]] = {}
+        for key, demo in (("live", False), ("demo", True)):
+            given = [
+                e["rating"]
+                for e in entries
+                if bool(e.get("demo")) is demo and e.get("rating") in RATINGS
+            ]
+            counts = {r: given.count(r) for r in RATINGS}
+            shares = {r: counts[r] / len(given) for r in RATINGS} if given else {}
+            out[key] = {"reviewed": len(given), **counts, "shares": shares}
+        return out
