@@ -334,7 +334,8 @@ ticket only, so a draft reply can be unmasked locally (decision 67).
 from guide headings and bold UI terms, plus a hand-kept `allowlist.txt`. A one-word guide term is weaker
 for names, since such words are also given names: it never exempts a known value or cuts the middle of a
 name, but a product word the name layer takes alone or at a name's edge stays readable, unless it is a
-word of a name the ticket already holds (decision 66, final re-review NB-1).
+word of a name the ticket already holds, or an everyday given name at the edge of a longer name
+("Grace Wickramasinghe") (decision 66, final re-review NB-1).
 
 | Country | Phone | Formats |
 | --- | --- | --- |

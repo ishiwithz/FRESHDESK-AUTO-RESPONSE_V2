@@ -12,7 +12,8 @@ words are also given names (rulings R-c, final re-review NB-1):
 * it covers a whole one-word name of the name layer (layer 4), so "The Nopay deduction" keeps its
   product word, unless the word is in `names`, the words of the names the session knows;
 * it is cut from the edges of a name of the name layer ("Kasun Wickramage" of "Kasun Wickramage
-  Nopay"), again unless it is in `names`.
+  Nopay"), again unless it is in `names` or, in a name of two or more words, an everyday given
+  name of `everyday_names.txt` ("Grace" of "Grace Wickramasinghe" is her name).
 Multi-word terms ("Pass Mark", "Grace Period") and the hand-kept terms, which are product
 vocabulary by policy, cover and cut names anywhere.
 """
@@ -25,6 +26,7 @@ from typing import Any
 import psycopg
 
 from kb_core.masking.engine import Kind, Span
+from kb_core.masking.names import is_everyday_name
 
 type Conn = psycopg.Connection[dict[str, Any]]
 
@@ -125,8 +127,12 @@ class Allowlist:
         """Whether a term counts for a span everywhere: a single-word guide term not for a name."""
         return span.kind not in _NAME_KINDS or term.casefold() not in self._not_for_names
 
-    def _is_weak_word(self, token: str, names: frozenset[str]) -> bool:
+    def _is_weak_word(self, token: str, names: frozenset[str], *, longer: bool = False) -> bool:
+        """A single-word guide term that is no word of a name of the session; in a longer name,
+        not an everyday given name either ("Grace" of "Grace Wickramasinghe" is her name)."""
         key = _EDGE_PUNCTUATION.sub("", token).casefold()
+        if longer and is_everyday_name(key):
+            return False
         return key in self._not_for_names and key not in names
 
     def covers(self, text: str, span: Span, names: frozenset[str] = frozenset()) -> bool:
@@ -209,9 +215,10 @@ class Allowlist:
         """`span` without the single-word guide terms at its edges; None if nothing is left."""
         tokens = list(_TOKEN.finditer(text, span.start, span.end))
         first, last = 0, len(tokens)
-        while first < last and self._is_weak_word(tokens[first].group(), names):
+        longer = len(tokens) > 1
+        while first < last and self._is_weak_word(tokens[first].group(), names, longer=longer):
             first += 1
-        while last > first and self._is_weak_word(tokens[last - 1].group(), names):
+        while last > first and self._is_weak_word(tokens[last - 1].group(), names, longer=longer):
             last -= 1
         if first == last:
             return None

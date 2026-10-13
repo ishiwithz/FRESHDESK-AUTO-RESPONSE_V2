@@ -1,0 +1,18 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "reply-assistant",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": [
+        "run",
+        "--offline",
+        "python",
+        "-m",
+        "reply_assistant",
+        "serve"
+      ],
+      "port": 8090
+    }
+  ]
+}

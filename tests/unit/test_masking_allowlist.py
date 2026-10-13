@@ -273,7 +273,6 @@ PRODUCT = Allowlist.from_terms([], ["Nopay", "Shortleave", "Mark"])
         ("Kasun Wickramage Nopay", "Kasun Wickramage"),
         ("Shortleave Kasun Nopay", "Kasun"),
         ("Kasun Nopay Shortleave", "Kasun"),
-        ("Jhun Mark", "Jhun"),
     ],
 )
 def test_a_single_word_guide_term_is_cut_from_the_edges_of_a_name(text: str, kept: str) -> None:
@@ -281,6 +280,13 @@ def test_a_single_word_guide_term_is_cut_from_the_edges_of_a_name(text: str, kep
     assert PRODUCT.trim(text, Span(0, len(text), "PERSON", 4)) == [
         Span(start, start + len(kept), "PERSON", 4)
     ]
+
+
+@pytest.mark.parametrize("text", ["Jhun Mark", "Mark Silva", "Grace Wickramasinghe", "Rose Joy"])
+def test_an_everyday_given_name_is_not_cut_from_the_edge_of_a_longer_name(text: str) -> None:
+    allowlist = Allowlist.from_terms([], ["Mark", "Grace", "Rose", "Joy"])
+    span = Span(0, len(text), "PERSON", 4)
+    assert allowlist.trim(text, span) == [span]
 
 
 def test_a_word_of_a_name_of_the_session_is_not_cut_from_the_edge() -> None:

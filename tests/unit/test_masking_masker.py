@@ -901,6 +901,19 @@ def test_a_name_is_not_grown_over_a_guide_term(product_masker: PiiMasker) -> Non
 
 
 @pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("Grace Wickramasinghe cannot apply leave.", "<PERSON_1> cannot apply leave."),
+        ("From: Mark Silva\nSent: Monday", "From: <PERSON_1>\nSent: Monday"),
+    ],
+)
+def test_a_full_name_keeps_its_everyday_given_name(
+    product_masker: PiiMasker, text: str, masked: str
+) -> None:
+    assert product_masker.mask(text).text == masked
+
+
+@pytest.mark.parametrize(
     ("known", "text", "masked"),
     [
         (
