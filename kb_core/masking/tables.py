@@ -11,19 +11,23 @@ Payroll tickets paste rows from Excel and HR systems. Four layouts are read:
 
 The first row of a delimited block is its header when none of its cells holds a number. A block of
 two columns whose first cells are labels ("Employee Name | Kasun ...", "Basic Salary | 85,000") is
-read row by row instead, each value under its own label. A cell is masked by its column header
+read row by row instead, each value under its own label, unless its first row's second cell is a
+label too ("Name | Amount" over a total row is a header). A cell is masked by its column header
 (final re-review NB-3 keeps the product values of a table readable):
 * a number with 3 digits or more (currency marks allowed) is EMPLOYEE_ID under an employee label
-  (Emp No, Employee ID/Code, Staff No, EPF No, Service No, or a bare "ID", "No", "#" or "Code"
-  next to a column that names a person), DOB under a birth label and PHONE under a phone label; a
-  year alone is never masked;
+  (Emp No, Employee ID/Code, Staff No, EPF No, Service No, or, next to a column that names a
+  person, a bare "ID", "No", "#" or "Code" or a header ending in one: "Payroll No", "Badge ID"),
+  DOB under a birth label and PHONE under a phone label;
 * under a count, leave or balance header (Days, Hours, Qty, Leave, Balance, OT, ...) a number stays
-  (a leave balance, OT hours), unless the header also has a pay word ("Loan Balance", "OT Amount");
-* under a pay word it is AMOUNT, and a grouped amount with exactly two decimals ("85,000.00") is
-  AMOUNT under any header;
-* under any other header (Code, Version, IP, Start, Ticket, ...) it stays: error codes, versions,
-  addresses and shift times are product text. With no header row at all, a grouped number is
-  AMOUNT and a number of 4 digits or more is NUMBER; a 3-digit code stays;
+  (a leave balance, OT hours), unless the header also has a pay word ("Loan Balance", "OT Amount")
+  or the number is grouped ("Leave Encashment | 25,000") under a header that is not a unit (Days,
+  Hours, Qty, ...);
+* under a pay word it is AMOUNT, a year-like value included ("Basic Salary | 2050"), and so is a
+  grouped number ("85,000") or one with exactly two decimals ("85,000.00") under any other header;
+* under any other header (Code, Version, IP, Start, Ticket, ...) an ungrouped number stays: error
+  codes, versions, addresses and shift times are product text. With no header row at all, a
+  grouped number is AMOUNT and a number of 4 digits or more is NUMBER, except a year; a 3-digit
+  code stays;
 * under an employee label, a one-token code with 3 digits or more ("E-1048") is EMPLOYEE_ID;
 * one to four capitalised or ALL-CAPS words (an initial, a title or a particle such as "bin" or
   "dela" may come with them) under a header that names a person (Name, Employee Name, Full Name,
@@ -78,6 +82,12 @@ _COUNT_LABEL = re.compile(
     r"|balances?|ot)\b",
     re.I,
 )
+# A count that is never money, even when grouped ("Total Hours | 1,250"); "Leave" and "Balance"
+# are not units: a grouped value under them is an amount ("Leave Encashment | 25,000").
+_UNIT_LABEL = re.compile(
+    r"\b(?:days?|hours?|hrs?|minutes?|mins?|count|qty|quantity|years?|months?|weeks?|units?)\b",
+    re.I,
+)
 # A pay word that makes a count or balance header hold money ("Loan Balance", "OT Amount"); not
 # "OT", "Overtime" or "Total", which also head hours and days.
 _STRONG_PAY_LABEL = re.compile(
@@ -90,6 +100,14 @@ _STRONG_PAY_LABEL = re.compile(
 _BARE_NAME = re.compile(r"^names?$", re.IGNORECASE)
 # "ID", "No", "#", "Code": next to a column that names a person, an employee number column
 _BARE_ID = re.compile(r"^(?:id|no\.?|#|number|code|ref)$", re.IGNORECASE)
+# "Payroll No", "Badge ID": next to a column that names a person, employee numbers too; not the
+# numbers of a ticket, a product thing, a contact or an identity document
+_ID_SUFFIX = re.compile(r"(?:^|[ ._-])(?:no\.?|number|id|\#)$", re.IGNORECASE)
+_OTHER_NUMBER = re.compile(
+    r"\b(?:ticket|case|request|error|version|build|line|row|page|step|item|invoice|order|serial"
+    r"|ref|reference|account|acc|bank|nic|passport|national|tel|phone|mobile|contact|fax)\b",
+    re.IGNORECASE,
+)
 # Words of a place, a unit or a product thing: under a bare "Name" header such a cell is no person.
 _THING_WORDS = frozenset(
     {"office", "branch", "leave", "leaves", "shift", "department", "dept", "division", "unit",
@@ -156,6 +174,7 @@ class _Column:
     birth: bool = False
     phone: bool = False
     count: bool = False
+    unit: bool = False
     person: bool = False
     bare_name: bool = False
     bare_id: bool = False
@@ -178,15 +197,20 @@ def _column(header: str) -> _Column:
         birth=bool(_BIRTH_LABEL.search(label)),
         phone=bool(_PHONE_LABEL.search(label)),
         count=bool(_COUNT_LABEL.search(label)),
+        unit=bool(_UNIT_LABEL.search(label)),
         person=bool(_PERSON_LABEL.match(label)),
         bare_name=bool(_BARE_NAME.match(label)),
-        bare_id=bool(_BARE_ID.match(header.strip(" :*_`"))),
+        bare_id=bool(
+            _BARE_ID.match(header.strip(" :*_`"))
+            or (_ID_SUFFIX.search(label) and not _OTHER_NUMBER.search(label))
+        ),
     )
 
 
 def _columns(headers: list[str]) -> list[_Column]:
     """The columns of a header row; with a column that names a person, a bare "ID", "No", "#" or
-    "Code" column holds employee numbers."""
+    "Code" column, or one whose header ends in "No", "Number", "ID" or "#" ("Payroll No"), holds
+    employee numbers."""
     columns = [_column(header) for header in headers]
     if any(column.person for column in columns):
         columns = [replace(c, employee=True) if c.bare_id else c for c in columns]
@@ -254,20 +278,19 @@ def _kind(value: str, column: _Column, *, headed: bool = True) -> Kind | None:
         return "EMPLOYEE_ID"
     if column.birth and _DATE.fullmatch(value):
         return "DOB"
-    if not _is_number(value) or _YEAR.fullmatch(value):
+    if not _is_number(value):
         return None
     if column.employee:
         return "EMPLOYEE_ID"
     if column.phone and _digits(value) >= _MIN_PHONE_DIGITS:
         return "PHONE"
-    if column.count and not column.strong_pay:
+    grouped = _GROUPED.search(value) is not None
+    if column.count and not column.strong_pay and (column.unit or not grouped):
         return None
-    if column.pay or _TWO_DECIMALS.search(value):
+    if column.pay or grouped or _TWO_DECIMALS.search(value):
         return "AMOUNT"
-    if headed:
+    if headed or _YEAR.fullmatch(value):
         return None
-    if _GROUPED.search(value):
-        return "AMOUNT"
     return "NUMBER" if _digits(value) >= _MIN_HEADERLESS_DIGITS else None
 
 
@@ -368,7 +391,7 @@ def _key_value_columns(rows: list[list[_Cell]]) -> list[_Column] | None:
     if any(len(row) != 2 or not _is_label_cell(row[0].text) for row in rows):
         return None
     labels = [_column(row[0].text) for row in rows]
-    if not labels[0].typed:
+    if not labels[0].typed or _is_label(rows[0][1].text):  # "Name | Amount" is a header row
         return None
     later = zip(labels[1:], rows[1:], strict=True)
     if not any(label.typed and _is_number(row[1].text) for label, row in later):

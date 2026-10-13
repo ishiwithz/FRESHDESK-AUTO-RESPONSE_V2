@@ -674,3 +674,53 @@ def test_words_that_can_be_learned_as_a_name(word: str) -> None:
 )  # fmt: skip
 def test_words_that_are_never_learned_as_a_name(word: str) -> None:
     assert not names.is_name_word(word)
+
+
+# fresh final review of the second fix round: a signature with more on its line, or starting
+# with an everyday given name (I-1); a guide term in the middle of a label name (I-5)
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Please check.\nRegards\n\nDinesh Pinto / HR", "Dinesh Pinto"),
+        ("Please check.\nBest regards\nIshara Costa, Payroll Officer", "Ishara Costa"),
+        ("Please check.\nThanks!\nRuwan Costa | Acme Lanka", "Ruwan Costa"),
+        ("Please check.\nThanks.\nSaman Islam Tel 0771234567", "Saman Islam"),
+        ("Please check.\nRegards\nDinesh Pinto - HR Executive", "Dinesh Pinto"),
+        ("Please check.\nCheers\nNuwan Dias (HR)", "Nuwan Dias"),
+        ("Please check.\nThanks\nNuwan Dias\text 204", "Nuwan Dias"),
+        ("Please check.\nRegards\n\nNuwan Dias 077 123 4567", "Nuwan Dias"),
+    ],
+)
+def test_a_closing_name_with_more_on_its_line(text: str, name: str) -> None:
+    assert [text[s.start : s.end] for s in names._closing_names(text)] == [name]
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [("Regards,\nMay Pinto", "May Pinto"), ("Thanks\n\nWill Fernando", "Will Fernando")],
+)
+def test_a_closing_name_may_start_with_an_everyday_given_name(text: str, name: str) -> None:
+    assert [text[s.start : s.end] for s in names._closing_names(text)] == [name]
+
+
+@pytest.mark.parametrize("text", ["Thanks,\nWill do it today.", "Regards,\nMay I ask again?"])
+def test_an_everyday_word_alone_after_a_closing_is_no_name(text: str) -> None:
+    assert list(names._closing_names(text)) == []
+
+
+GIVEN_NAME_TERMS = Allowlist.from_terms([], ["Mark", "May", "Nopay"])
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("Employee Name: KASUN MARK PERERA", "KASUN MARK PERERA"),
+        ("Employee Name: RHEA MAY OCAMPO", "RHEA MAY OCAMPO"),
+        ("Employee Name: Kasun Nopay", "Kasun"),
+    ],
+)
+def test_a_single_word_guide_term_cuts_a_label_name_only_at_its_end(text: str, name: str) -> None:
+    found = names.salutations(text, GIVEN_NAME_TERMS)
+    assert [text[s.start : s.end] for s in found] == [name]

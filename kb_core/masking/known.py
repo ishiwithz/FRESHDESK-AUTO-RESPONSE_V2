@@ -168,7 +168,7 @@ def single_word(word: str, rules: WordRules) -> re.Pattern[str]:
     return re.compile(_whole(word, rules), re.IGNORECASE)
 
 
-def _after_greeting_or_title(flat: str, start: int) -> bool:
+def after_greeting_or_title(flat: str, start: int) -> bool:
     """Whether a greeting or a title stands right before `start` ("Hi ", "Ms ", "@")."""
     return _CONTEXT.search(flat, max(0, start - _CONTEXT_REACH), start) is not None
 
@@ -226,7 +226,7 @@ def _person_spans(
         spans += [
             Span(m.start(), m.end(), "PERSON", LAYER)
             for m in pattern.finditer(flat)
-            if _after_greeting_or_title(flat, m.start())
+            if after_greeting_or_title(flat, m.start())
         ]
     return [Span(s.start, s.end, s.kind, layer) for s in spans]
 

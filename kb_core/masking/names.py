@@ -9,9 +9,10 @@ Three detectors feed this layer:
   straight after "Hi", "Hello", "Dear", "Thanks", "Thank you" or "Attn:"; on the line after a
   closing ("Regards", "Thanks & Regards", "Kind regards", "Best", "Cheers", "Sincerely", "Yours
   faithfully", "Rgds", "BR", ...; the comma is optional and one blank line may come first), unless
-  that line is only a title or a team ("HR Manager", "Payroll Team"), or the name does not end its
-  line after a closing with no comma or with a blank line; and one to four capitalised
-  or ALL-CAPS words after a label ("Name:", "Employee:", "Employee Name:", "Requester:");
+  that line is only a title or a team ("HR Manager", "Payroll Team"), or prose follows the name
+  on its line after a closing with no comma or with a blank line (a separator, a number, a title
+  or a contact word may follow: "Dinesh Pinto / HR"); and one to four capitalised or ALL-CAPS
+  words after a label ("Name:", "Employee:", "Employee Name:", "Requester:");
 * a backstop takes a run of one to three capitalised words that the model's own vocabulary has
   never seen ("Thusitha Hettiarachchi"): Presidio misses a third of such names in running text,
   and a capitalised word without a vector is almost never an English word. All-capital words
@@ -179,7 +180,19 @@ _CLOSING = re.compile(
     rf"(?P<name>{_NAME})",
     re.MULTILINE,
 )
-_LINE_REST = re.compile(rf"{_B}*(?:\r?\n|$)")
+# A closing alone on its line right above a position (one blank line at most): "Thanks,\nGrace".
+_CLOSING_ABOVE = re.compile(
+    rf"(?:^|\n){_B}*(?i:{_CLOSING_WORDS}){_B}*[,.!]?{_B}*\r?\n(?:{_B}*\r?\n)?{_B}*$"
+)
+_CLOSING_REACH = 64
+_REST_OF_LINE = re.compile(r"[^\r\n]*")
+# What may follow a name on its signature line: a separator, a number, a title or a contact word
+# ("Dinesh Pinto / HR", "Ishara Costa, Payroll Officer", "Saman Islam Tel 077 ...").
+_SIGNATURE_MARKS = "-\u2013\u2014|,/(+"
+_CONTACT_WORDS = frozenset(
+    {"tel", "telephone", "phone", "mobile", "mob", "cell", "ext", "extension", "fax", "whatsapp",
+     "email", "mail"}
+)  # fmt: skip
 _INITIAL = r"[A-ZÀ-ÖØ-Þ]\."
 _LABEL_NAME = rf"(?:{_WORD}|{_INITIAL})(?:{_B}*(?:{_WORD}|{_INITIAL})){{0,3}}"
 _LABELLED = re.compile(
@@ -271,22 +284,55 @@ def _is_title(token: str) -> bool:
     return bool(words) and all(word in _TITLE_WORDS or word in _NOT_NAMES for word in words)
 
 
+def _ends_signature_name(token: str) -> bool:
+    """A title or contact word: what follows a name on its signature line, never a word of it."""
+    key = token.casefold()
+    return key in _TITLE_WORDS or key in _CONTACT_WORDS
+
+
+def _starts_name(words: list[str]) -> bool:
+    """Whether a closing's words start a name: not a stop, greeting or closing word ("We", "On
+    Mon", "Sent"), except an everyday given name with a name word after it ("May Pinto")."""
+    if is_name_word(words[0]):
+        return True
+    return is_everyday_name(words[0]) and len(words) > 1 and is_name_word(words[1])
+
+
+def _starts_signature(text: str, end: int) -> bool:
+    """Whether the rest of the line after a name is empty or the rest of a signature."""
+    rest = _REST_OF_LINE.match(text, end)
+    line = rest.group().strip(" \t\u00a0") if rest else ""
+    if not line or line[0] in _SIGNATURE_MARKS or line[0].isdigit():
+        return True
+    word = _WORDS.match(line)
+    return word is not None and _ends_signature_name(word.group())
+
+
 def _closing_names(text: str) -> Iterable[Span]:
     """The name on the line after a closing, unless that line is a title or a team.
 
-    The name never starts with a stop, greeting or closing word ("We", "On Mon", "Sent"); after a
-    closing with no comma, or with a blank line after it, the name must also end its line, or the
-    first words of the next paragraph would be taken ("Thanks.\\n\\nAttendance Sync failed";
-    final re-review NB-4).
+    The name stops before a title or contact word ("Dinesh Pinto HR Executive"). After a closing
+    with no comma, or with a blank line after it, the rest of the name's line must be empty or
+    the rest of a signature (a separator, a number, a title or contact word), or the first words
+    of the next paragraph would be taken ("Thanks.\\n\\nAttendance Sync failed"; final re-review
+    NB-4, fresh final review I-1).
     """
     for m in _CLOSING.finditer(text):
-        name = m.group("name")
-        if _is_title(name) or not is_name_word(name.split()[0]):
+        found = list(_NON_BLANK.finditer(text, m.start("name"), m.end("name")))
+        words = [w.group() for w in found]
+        kept = next((k for k in range(1, len(words)) if _ends_signature_name(words[k])), len(words))
+        start, end = found[0].start(), found[kept - 1].end()
+        if _is_title(text[start:end]) or not _starts_name(words[:kept]):
             continue
         signed = m.group("mark") == "," and m.group("blank") is None
-        if not signed and not _LINE_REST.match(text, m.end("name")):
+        if not signed and not _starts_signature(text, end):
             continue
-        yield Span(m.start("name"), m.end("name"), KIND, LAYER)
+        yield Span(start, end, KIND, LAYER)
+
+
+def after_closing(text: str, start: int) -> bool:
+    """Whether `start` begins the line under a closing ("Thanks,\\nGrace", "Regards\\n\\nMark")."""
+    return _CLOSING_ABOVE.search(text, max(0, start - _CLOSING_REACH), start) is not None
 
 
 _WORD_BEFORE = re.compile(rf"[^\W\d_](?:{_BLANKS}|-)*$")  # "Shift Name:", "File-Name:"
@@ -298,7 +344,8 @@ def _labelled_names(text: str, terms: Allowlist | None) -> Iterable[Span]:
     Other text may stand before the label (".Payslip EMPLOYEE: TISSA ..."), but a bare "Name:"
     right after a word is that word's name ("Shift Name:", "Company Name:"). The name stops
     before a payslip word ("Net Pay", "Basic Salary", "Annual Leave") or an allow-list term
-    (final re-review, M3 gap).
+    (final re-review, M3 gap); a single-word guide term stops it only at its end, since such a
+    word in the middle is a given name ("KASUN MARK PERERA"; ruling R-c, fresh final review I-5).
     """
     for m in _LABELLED.finditer(text):
         line_start = text.rfind("\n", 0, m.start()) + 1
@@ -309,13 +356,26 @@ def _labelled_names(text: str, terms: Allowlist | None) -> Iterable[Span]:
         kept = 0
         while kept < len(words):
             word = words[kept]
-            if word.group().casefold().strip(".") in _LABEL_NAME_STOP or _is_term(
-                terms, text, word.start(), word.end()
+            if _is_label_stop(word.group()) or _is_name_term(terms, text, *word.span()):
+                break
+            if _is_term(terms, text, *word.span()) and not _name_follows(
+                text, words[kept + 1 :], terms
             ):
                 break
             kept += 1
         if kept:
             yield Span(words[0].start(), words[kept - 1].end(), KIND, LAYER)
+
+
+def _is_label_stop(token: str) -> bool:
+    return token.casefold().strip(".") in _LABEL_NAME_STOP
+
+
+def _name_follows(text: str, rest: list[re.Match[str]], terms: Allowlist | None) -> bool:
+    """Whether the next word of a label name is neither a payslip word nor a term."""
+    return bool(rest) and not (
+        _is_label_stop(rest[0].group()) or _is_term(terms, text, *rest[0].span())
+    )
 
 
 def salutations(text: str, terms: Allowlist | None = None) -> list[Span]:
@@ -415,6 +475,10 @@ def _backstop_word(word: str) -> bool:
 
 def _is_term(terms: Allowlist | None, text: str, start: int, end: int) -> bool:
     return terms is not None and terms.holds_term(text, start, end)
+
+
+def _is_name_term(terms: Allowlist | None, text: str, start: int, end: int) -> bool:
+    return terms is not None and terms.holds_name_term(text, start, end)
 
 
 # Closing words and weekdays: never a word of a name to remember for the session.

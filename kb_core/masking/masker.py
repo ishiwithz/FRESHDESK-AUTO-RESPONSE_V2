@@ -45,19 +45,21 @@ from kb_core.masking.engine import KINDS, PLACEHOLDER_RE, Kind, Numbering, Span
 from kb_core.masking.known import (
     KnownValues,
     WordRules,
+    after_greeting_or_title,
     names_of,
     person_names,
     single_word,
 )
 from kb_core.masking.known import find as find_known
 from kb_core.masking.markup import to_plain
-from kb_core.masking.names import find as find_names
 from kb_core.masking.names import (
+    after_closing,
     is_everyday_name,
     is_name_word,
     is_unknown_word,
     not_name_words,
 )
+from kb_core.masking.names import find as find_names
 from kb_core.masking.patterns import CATCH_ALL, COMMON
 from kb_core.masking.patterns._text import normalise
 from kb_core.masking.tables import find as find_table_cells
@@ -304,6 +306,11 @@ def _replace(text: str, spans: Sequence[Span], placeholders: Sequence[str]) -> s
     return "".join(parts)
 
 
+def _introduced(text: str, start: int) -> bool:
+    """Whether a greeting, a title or a closing introduces the word at `start`."""
+    return after_greeting_or_title(text, start) or after_closing(text, start)
+
+
 def _name_words(value: str) -> frozenset[str]:
     """The words of a name, casefolded, two letters or more ("A. Perera" is {"perera"})."""
     return frozenset(w.casefold() for w in _NAME_WORD.findall(normalise(value)))
@@ -516,13 +523,21 @@ class MaskSession:
         Kumarasiri" of a model span "Leave of Pradeep Kumarasiri"; nothing of "The Nopay"."""
         runs: list[list[str]] = [[]]
         for token in _TOKEN.finditer(text, span.start, span.end):
-            if is_name_word(token.group()) and not self._allowlist.holds_term(
-                text, token.start(), token.end()
-            ):
+            if is_name_word(token.group()) and not self._is_product_word_at(text, token):
                 runs[-1].append(token.group())
             elif runs[-1]:
                 runs.append([])
         return [" ".join(run) for run in runs if len(run) > 1]
+
+    def _is_product_word_at(self, text: str, token: re.Match[str]) -> bool:
+        """A word of an allow-list term there; an everyday given name only inside a term that
+        counts against names ("Grace" of "Grace Wickramasinghe" is a name, "Nopay" is not)."""
+        start, end = token.span()
+        if not self._allowlist.holds_term(text, start, end):
+            return False
+        return not is_everyday_name(token.group()) or self._allowlist.holds_name_term(
+            text, start, end
+        )
 
     def _session_names(self) -> frozenset[str]:
         """The words of the requester's and agents' names and of the names learned so far."""
@@ -628,9 +643,13 @@ class MaskSession:
         """What of a span of layer 2 to 5 the allow-list leaves to mask.
 
         Nothing if a term covers it. For a name that runs into a term, the words outside the
-        term, without "My", "The", ... at their ends.
+        term, without "My", "The", ... at their ends. A name right after a greeting, a title or a
+        closing is a name even when a single-word guide term spells it ("Hi Mark,", "Regards,"
+        over "Grace"; fresh final review I-4).
         """
         names = self._session_names()
+        if span.layer == _NAME_LAYER and _introduced(text, span.start):
+            names = names | _name_words(text[span.start : span.end])
         if self._allowlist.covers(text, span, names):
             return []
         if span.layer != _NAME_LAYER:

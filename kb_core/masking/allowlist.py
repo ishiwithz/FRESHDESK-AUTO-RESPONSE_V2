@@ -10,7 +10,8 @@ product words such as "Nopay") is weaker for a name (a PERSON or COMPANY span), 
 words are also given names (rulings R-c, final re-review NB-1):
 * it never exempts a known value (layer 1) and never cuts the middle of a name;
 * it covers a whole one-word name of the name layer (layer 4), so "The Nopay deduction" keeps its
-  product word, unless the word is in `names`, the words of the names the session knows;
+  product word, unless the word is in `names`, the words of the names the session knows
+  (the masker adds a word that a greeting, a title or a closing introduces: "Hi Mark,");
 * it is cut from the edges of a name of the name layer ("Kasun Wickramage" of "Kasun Wickramage
   Nopay"), again unless it is in `names` or, in a name of two or more words, an everyday given
   name of `everyday_names.txt` ("Grace" of "Grace Wickramasinghe" is her name).
@@ -153,6 +154,13 @@ class Allowlist:
         """True if text[start:end] lies inside an occurrence of any term, single-word guide terms
         included (the name layer never grows a name over a product word)."""
         return self._covered(text, start, end, lambda term: True)
+
+    def holds_name_term(self, text: str, start: int, end: int) -> bool:
+        """True if text[start:end] lies inside a term that counts against a name: a multi-word or
+        a hand-kept term, not a single-word guide term (such words are also given names)."""
+        return self._covered(
+            text, start, end, lambda term: term.casefold() not in self._not_for_names
+        )
 
     def _covered(self, text: str, start: int, end: int, counts: Callable[[str], bool]) -> bool:
         if end <= start or not self._index:

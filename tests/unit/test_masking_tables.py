@@ -337,3 +337,69 @@ def test_a_short_last_row_does_not_swallow_the_next_table() -> None:
     text = one + "\n" + one
     found = [(kind, value) for kind, value in cells(text) if value in ("2047", "92500")]
     assert found == [("EMPLOYEE_ID", "2047"), ("AMOUNT", "92500")] * 2
+
+
+# fresh final review of the second fix round: a header row over a total row (I-2), year-like
+# amounts (I-3), grouped amounts and "... No" columns under other headers (I-6)
+
+
+@pytest.mark.parametrize(
+    ("text", "amounts"),
+    [
+        ("Name\tAmount\nKasun Perera\t85,000\nNimal Silva\t90,000\nTotal Salary\t175,000",
+         ["85,000", "90,000"]),
+        ("Employee Name\tNet Pay\nKasun Perera\t85,000\nNimal Silva\t90,000\n"
+         "Total Net Pay\t175,000", ["85,000", "90,000"]),
+        ("Name\tSalary\nKasun Perera\t85000\nNimal Silva\t92000\nNet Pay\t177000",
+         ["85000", "92000"]),
+    ],
+)  # fmt: skip
+def test_a_header_row_over_a_total_row_is_still_a_header(text: str, amounts: list[str]) -> None:
+    found = cells(text)
+    assert [a for a in amounts if ("AMOUNT", a) not in found] == []
+
+
+@pytest.mark.parametrize(
+    ("text", "values"),
+    [
+        ("Name\tBasic Salary\nKasun Perera\t2050\nNimal Silva\t1980",
+         [("AMOUNT", "2050"), ("AMOUNT", "1980")]),
+        ("Emp No\tName\tAllowance\n1045\tKasun Perera\t2000\n1046\tNimal Silva\t2500",
+         [("AMOUNT", "2000"), ("EMPLOYEE_ID", "1046")]),
+        ("Emp No\nName\nBasic Salary\n1045\nKasun Perera\n85000\n1046\nNimal Silva\n2000\n"
+         "1047\nRuwan Dias\n90000",
+         [("AMOUNT", "2000"), ("EMPLOYEE_ID", "1047"), ("AMOUNT", "90000")]),
+    ],
+)  # fmt: skip
+def test_a_year_like_value_under_a_pay_or_employee_header_is_masked(
+    text: str, values: list[tuple[str, str]]
+) -> None:
+    found = cells(text)
+    assert [v for v in values if v not in found] == []
+
+
+@pytest.mark.parametrize(
+    ("header", "value", "kind"),
+    [
+        ("Remuneration", "85,000", "AMOUNT"),
+        ("Leave Encashment", "25,000", "AMOUNT"),
+        ("Outstanding Balance", "125,000", "AMOUNT"),
+        ("Payroll No", "10452", "EMPLOYEE_ID"),
+        ("Badge No", "3345", "EMPLOYEE_ID"),
+    ],
+)
+def test_grouped_amounts_and_numbers_next_to_a_name_column_are_masked(
+    header: str, value: str, kind: str
+) -> None:
+    assert (kind, value) in cells(f"Name\t{header}\nKasun Perera\t{value}\nNimal Silva\t{value}")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Name\tTotal Hours\nKasun Perera\t1,250\nNimal Silva\t1,100",
+        "Name\tTicket No\tIssue\nKasun Perera\t40521\tBlank page",
+    ],
+)
+def test_unit_columns_and_ticket_numbers_stay(text: str) -> None:
+    assert [kind for kind, _ in cells(text) if kind != "PERSON"] == []

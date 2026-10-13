@@ -1069,3 +1069,42 @@ def test_stray_placeholders_are_reported(masker: PiiMasker) -> None:
         "<EMAIL_4>",
     ]
     assert s.stray_placeholders("Hi <PERSON_1>, we wrote to <EMAIL_1>.") == []
+
+
+# fresh final review of the second fix round (I-4): a one-word guide term that is a given name
+# is a name after a greeting, a title or a closing; contacts and learned names count too
+
+
+@pytest.mark.parametrize(
+    ("text", "masked"),
+    [
+        ("Hi Mark,\nPlease check the payslip.", "Hi <PERSON_1>,\nPlease check the payslip."),
+        ("Hi Grace,\nmy leave is not showing.\nThanks,\nGrace",
+         "Hi <PERSON_1>,\nmy leave is not showing.\nThanks,\n<PERSON_1>"),
+        ("Regards,\nGrace\nHR Executive", "Regards,\n<PERSON_1>\nHR Executive"),
+        ("Dear Grace,\nthe report is blank.", "Dear <PERSON_1>,\nthe report is blank."),
+    ],
+)  # fmt: skip
+def test_a_guide_term_after_a_greeting_title_or_closing_is_a_name(
+    product_masker: PiiMasker, text: str, masked: str
+) -> None:
+    assert product_masker.mask(text).text == masked
+
+
+@pytest.mark.parametrize(
+    "text", ["Mark the attendance for Monday.", "The Grace days are wrong.", "Hi team, Mark it."]
+)
+def test_a_guide_term_with_no_greeting_or_title_stays(product_masker: PiiMasker, text: str) -> None:
+    assert product_masker.mask(text).text == text
+
+
+def test_a_contact_greeted_by_a_guide_term_is_masked(product_masker: PiiMasker) -> None:
+    s = product_masker.session(KnownValues(contacts=("Grace Perera",)))
+    out = s.mask("Hi Grace,\nThe leave of Grace Perera is wrong.").text
+    assert "Grace" not in out and "Perera" not in out
+
+
+def test_a_full_name_that_starts_with_a_guide_term_is_learned(product_masker: PiiMasker) -> None:
+    s = product_masker.session()
+    s.mask("Grace Wickramasinghe cannot apply leave.")
+    assert "wickramasinghe" not in s.mask("pls check wickramasinghe leave").text
