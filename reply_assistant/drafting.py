@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -25,6 +26,21 @@ PROMPT_FILE = Path(__file__).parent / "prompts" / "draft.md"
 MAX_HIT_CHARS = 6000
 MAX_QUERY_CHARS = 4000
 K_GUIDES = 6
+REPLY_GREETING = "Hi,"
+REPLY_SIGNATURE = "AI Auto Reply Agent"
+_GREETING_LINE = re.compile(r"(hi|hello|dear|good\s+(morning|afternoon|evening))\b", re.IGNORECASE)
+_SIGN_OFFS = frozenset(
+    {
+        "ai auto reply agent",
+        "regards",
+        "best regards",
+        "kind regards",
+        "warm regards",
+        "thanks",
+        "thank you",
+        "sincerely",
+    }
+)
 
 type Kind = Literal["how_to", "incident", "unclear"]
 type Confidence = Literal["high", "check", "low"]
@@ -78,7 +94,6 @@ class Draft:
     output_tokens: int
     cost_usd: float | None
     blocked: str | None = None  # why Approve is blocked, if it is
-    comment: str | None = None  # the masked reviewer comment that asked for this version
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
@@ -178,6 +193,23 @@ def check(
     return fixed, [section_label(by_id[i]) for i in used], blocked
 
 
+def format_reply(body: str) -> str:
+    """The fixed reply format: "Hi," above the body and the signature below it. A greeting or a
+    sign-off the model wrote anyway is dropped first. An empty body stays empty."""
+    lines = body.strip().splitlines()
+    if lines and _GREETING_LINE.match(lines[0].strip()):
+        lines = lines[1:]
+    while True:
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if lines and lines[-1].strip().rstrip(",.!").rstrip().lower() in _SIGN_OFFS:
+            lines.pop()
+        else:
+            break
+    text = "\n".join(lines).strip()
+    return f"{REPLY_GREETING}\n\n{text}\n\n{REPLY_SIGNATURE}" if text else ""
+
+
 def warnings(session: MaskSession, masked_reply: str) -> list[tuple[str, str]]:
     """New values in a draft (usually invented examples): shown to the reviewer, not blocking."""
     return [
@@ -194,21 +226,13 @@ def draft(
     settings: Settings,
     *,
     version: int = 1,
-    previous: Draft | None = None,
-    comment: MaskedText | None = None,
 ) -> Draft:
-    """One draft version for a prepared ticket; a rewrite passes the previous draft and the
-    reviewer's masked comment."""
+    """One draft version for a prepared ticket. The model writes the body only; format_reply adds
+    the greeting and the signature before the leak gate runs."""
     session = prepared.session
     hits = searcher(search_query(prepared.view), prepared.view.company_id, session)
-    parts = [prepared.conversation]
-    if previous is not None and comment is not None:
-        parts.append(session.mask(f"Your previous draft:\n{previous.masked_reply}"))
-        parts.append(comment)
-    prompt = join_masked("\n\n---\n\n", parts)
-    out, answer = _ask(ai, prompt, instructions(hits))
+    out, answer = _ask(ai, prepared.conversation, instructions(hits))
     price = cost(answer, settings)
-    masked_comment = comment.text if comment is not None else None
     if out is None:
         return Draft(
             version=version,
@@ -222,9 +246,10 @@ def draft(
             output_tokens=answer.output_tokens,
             cost_usd=price,
             blocked="no usable draft",
-            comment=masked_comment,
         )
-    checked, labels, blocked = check(out, hits, session)
+    checked, labels, blocked = check(
+        out.model_copy(update={"reply": format_reply(out.reply)}), hits, session
+    )
     log.info(
         "draft made",
         extra={
@@ -248,5 +273,4 @@ def draft(
         output_tokens=answer.output_tokens,
         cost_usd=price,
         blocked=blocked,
-        comment=masked_comment,
     )

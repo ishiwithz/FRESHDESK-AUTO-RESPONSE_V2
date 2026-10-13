@@ -93,7 +93,10 @@ class TicketState:
 
     @classmethod
     def load(cls, data: dict[str, Any]) -> TicketState:
-        drafts = [Draft(**d) for d in data.pop("drafts", [])]
+        known = {f.name for f in fields(Draft)}  # an older state.json may hold dropped fields
+        drafts = [
+            Draft(**{k: v for k, v in d.items() if k in known}) for d in data.pop("drafts", [])
+        ]
         state = cls(**data, drafts=drafts)
         if state.state in ("drafting", "rewriting", "posting"):
             state.state = "failed" if state.state != "posting" else "post_failed"
@@ -398,42 +401,7 @@ class Desk:
     # ---- review --------------------------------------------------------------------------
 
     def reject(self, ticket_id: int, comment: str) -> Future[None] | None:
-        ticket = self._ticket(ticket_id)
-        if not comment.strip():
-            raise DeskError("A rejection needs a comment")
-        if ticket.state != "ready" or ticket.latest is None:
-            raise DeskError("Only a ready draft can be rejected")
-        prepared = ticket.prepared
-        if prepared is None:
-            raise DeskError("Fetch again first: the ticket is not loaded since the restart")
-        with self._lock:
-            ticket.rejections += 1
-            if ticket.rejections >= MAX_REJECTIONS:
-                ticket.state = "write_manually"
-                self._save()
-                return None
-            ticket.state = "rewriting"
-        previous = ticket.latest
-
-        def job() -> None:
-            masked = prepared.session.mask(f"Reviewer's comment:\n{comment.strip()}")
-            try:
-                made = drafting.draft(
-                    prepared,
-                    self._ai(),
-                    self._searcher,
-                    self.settings,
-                    version=previous.version + 1,
-                    previous=previous,
-                    comment=masked,
-                )
-            except AIError as exc:
-                with self._lock:
-                    ticket.state, ticket.error = "ready", f"rewrite failed: {exc}"
-                return
-            self._store_draft(ticket, made)
-
-        return self._run(f"Rewriting #{ticket_id}", job)
+        raise DeskError("Rejecting is rebuilt in Task 2")
 
     def rate(self, ticket_id: int, rating: str) -> None:
         if rating not in RATINGS:

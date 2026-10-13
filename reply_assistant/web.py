@@ -77,14 +77,7 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
         versions = []
         for d in ticket.drafts:
             unmasked = session.unmask(d.masked_reply) if session else d.masked_reply
-            comment = d.comment.removeprefix("Reviewer's comment:\n") if d.comment else None
-            versions.append(
-                {
-                    "draft": d,
-                    "html": Markup(to_html(unmasked)),
-                    "comment": session.unmask(comment) if session and comment else comment,
-                }
-            )
+            versions.append({"draft": d, "html": Markup(to_html(unmasked))})
         return {
             "t": ticket,
             "label": STATE_LABELS.get(ticket.state, ticket.state),

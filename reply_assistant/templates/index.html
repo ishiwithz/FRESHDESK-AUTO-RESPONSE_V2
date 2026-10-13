@@ -197,7 +197,6 @@
         <details><summary>Earlier versions</summary>
           {% for v in selected.versions[:-1] %}
             <div class="card" style="margin-top:10px"><b>v{{ v.draft.version }}</b>{{ v.html }}</div>
-            {% if selected.versions[loop.index].comment %}<p><i>Rejected: {{ selected.versions[loop.index].comment }}</i></p>{% endif %}
           {% endfor %}
         </details>
         {% endif %}
