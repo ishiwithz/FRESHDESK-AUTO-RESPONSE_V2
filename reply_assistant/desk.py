@@ -71,6 +71,17 @@ def normalise_text(text: str) -> str:
     return "\n".join(line.rstrip() for line in text.replace("\r\n", "\n").split("\n")).strip()
 
 
+def has_content(text: str) -> bool:
+    """Whether `text` says anything besides the fixed format: its first line when it is the greeting
+    and its last line when it is the signature are not content."""
+    lines = normalise_text(text).split("\n")
+    if lines[0] == drafting.REPLY_GREETING:
+        lines = lines[1:]
+    if lines and lines[-1] == drafting.REPLY_SIGNATURE:
+        lines = lines[:-1]
+    return bool("\n".join(lines).strip())
+
+
 def _posted_before(item: Any) -> TicketState | None:
     """A ticket of a version 1 state file that the demo version posted, as a version 2 ticket.
     None when the item is not a posted ticket with a note id, or lacks a field we need."""
@@ -572,6 +583,8 @@ class Desk:
                 raise DeskError(
                     "Write the reply first" if reason is not None else "The reply is empty"
                 )
+            if not has_content(final):  # only the greeting and the signature: nothing to post
+                raise DeskError("Write the reply between the greeting and the signature")
             if reason is not None:
                 rating = "rejected"
             else:

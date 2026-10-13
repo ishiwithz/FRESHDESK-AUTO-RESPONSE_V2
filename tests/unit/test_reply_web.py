@@ -194,8 +194,8 @@ def test_reject_without_reason_shows_an_error_and_posts_nothing(portal: Portal) 
 def test_reject_with_only_the_greeting_posts_nothing(portal: Portal) -> None:
     prefilled = textarea(portal.page(1), "reply")  # what the browser sends if it is left alone
     r = portal.post("/tickets/1/reject", reason="wrong", reply=prefilled, follow=True)
-    assert portal.world.fd.notes == [] and "Write your reply" in r.text
-    assert portal.world.desk.tickets[1].state == "ready"
+    assert portal.world.fd.notes == [] and "between the greeting and the signature" in r.text
+    assert portal.world.desk.tickets[1].state == "ready"  # the desk rule, through the route
 
 
 def test_a_blocked_draft_shows_its_reason_above_the_edit_box(
@@ -217,7 +217,12 @@ def test_an_unusable_draft_gets_a_greeting_and_signature_to_fill_in(
     portal = drafted_portal(settings, masker, "Hello,\n", GOOD)  # nothing but a greeting
     page = portal.page(1)
     assert "Approve blocked: no usable draft" in page
-    assert textarea(page, "text") == "Hi,\n\n\n\nAI Auto Reply Agent"
+    skeleton = textarea(page, "text")
+    assert skeleton == "Hi,\n\n\n\nAI Auto Reply Agent"
+    r = portal.post("/tickets/1/approve", text=skeleton, follow=True)  # an untouched Approve
+    assert "between the greeting and the signature" in r.text
+    assert portal.world.fd.notes == [] and portal.world.desk.review_entries() == []
+    assert portal.world.desk.tickets[1].state == "ready"
 
 
 @pytest.mark.parametrize(

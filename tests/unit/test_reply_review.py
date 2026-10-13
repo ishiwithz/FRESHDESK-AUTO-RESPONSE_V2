@@ -20,6 +20,7 @@ from reply_assistant.desk import (
     Desk,
     DeskError,
     TicketState,
+    has_content,
     normalise_text,
 )
 from reply_assistant.freshdesk import FreshdeskClient
@@ -166,6 +167,92 @@ def test_a_blocked_draft_can_be_rejected(settings: Settings, masker: PiiMasker) 
     world, _ = drafted(settings, masker, reply="Please ask <PERSON_9> to check.")
     world.desk.reject(1, "invented a person", SIGNED)
     assert world.desk.tickets[1].rating == "rejected" and len(world.fd.notes) == 1
+
+
+SKELETON = "Hi,\n\n\n\nAI Auto Reply Agent"  # what the page offers for an unusable draft
+NO_CONTENT = "between the greeting and the signature"
+
+
+def test_the_empty_format_is_not_a_reply_to_post(settings: Settings, masker: PiiMasker) -> None:
+    world, text = drafted(settings, masker, reply="Hello,\n")  # the model wrote no body
+    ticket = world.desk.tickets[1]
+    assert text == "" and ticket.latest is not None and ticket.latest.blocked == "no usable draft"
+    with pytest.raises(DeskError, match=NO_CONTENT):
+        world.desk.approve(1, SKELETON)  # an untouched Approve
+    assert world.fd.notes == [] and world.desk.review_entries() == []
+    assert ticket.state == "ready" and ticket.rating is None and ticket.pending_text is None
+    world.desk.approve(1, SKELETON.replace("\n\n\n\n", "\n\nPlease open Payslip.\n\n"))
+    assert ticket.rating == "approved_with_edits" and len(world.fd.notes) == 1
+    assert [e["rating"] for e in world.desk.review_entries()] == ["approved_with_edits"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Hi,\n\nAI Auto Reply Agent",
+        "Hi,",
+        "AI Auto Reply Agent",
+        "Hi,\r\n \r\n\r\nAI Auto Reply Agent  \r\n",
+    ],
+)
+def test_approve_refuses_a_reply_with_only_the_fixed_format(
+    settings: Settings, masker: PiiMasker, text: str
+) -> None:
+    world, _ = drafted(settings, masker)
+    with pytest.raises(DeskError, match=NO_CONTENT):
+        world.desk.approve(1, text)
+    assert world.fd.notes == [] and world.desk.review_entries() == []
+    assert world.desk.tickets[1].state == "ready" and world.desk.tickets[1].rating is None
+
+
+@pytest.mark.parametrize("reply", ["Hi,", "Hi,\r\n\r\n", SKELETON, "AI Auto Reply Agent"])
+def test_reject_refuses_a_reply_with_only_the_fixed_format(
+    settings: Settings, masker: PiiMasker, reply: str
+) -> None:
+    world, _ = drafted(settings, masker)
+    with pytest.raises(DeskError, match=NO_CONTENT):
+        world.desk.reject(1, "wrong", reply)
+    assert world.fd.notes == [] and world.desk.review_entries() == []
+    assert world.desk.tickets[1].state == "ready" and world.desk.tickets[1].reason_masked is None
+
+
+def test_the_format_check_never_hides_the_reviewed_answers(
+    settings: Settings, masker: PiiMasker
+) -> None:
+    world, text = drafted(settings, masker)
+    note_id = world.desk.approve(1, text)
+    assert world.desk.approve(1, "Hi,") == note_id  # a second click still gets the note id
+    with pytest.raises(DeskError, match="Already reviewed"):
+        world.desk.reject(1, "late", "Hi,")
+    assert len(world.fd.notes) == 1
+    world.replies.append(GOOD)
+    world.desk.draft_one(2)
+    world.fd.fail_notes = True
+    with pytest.raises(DeskError):
+        world.desk.approve(2, shown(world.desk, 2))
+    assert world.desk.tickets[2].state == "post_failed"
+    with pytest.raises(DeskError, match="Retry post"):
+        world.desk.approve(2, "Hi,")
+    with pytest.raises(DeskError, match="Retry post"):
+        world.desk.reject(2, "late", "Hi,")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Hi,\n\nPlease check Payslip.\n\nAI Auto Reply Agent", True),
+        ("Hi,\n\nAI Auto Reply Agent", False),
+        ("Hi,", False),
+        ("AI Auto Reply Agent", False),
+        ("", False),
+        ("Hi,\n\nHi,", True),  # only the first line is the greeting
+        ("Hello,\n\nAI Auto Reply Agent", True),  # any other first line is content
+        ("Please check Payslip.", True),
+        ("Hi,\n\nAI Auto Reply Agent\n\nThanks", True),  # the signature is dropped only when last
+    ],
+)
+def test_has_content(text: str, expected: bool) -> None:
+    assert has_content(text) is expected
 
 
 def test_text_with_a_placeholder_is_refused(settings: Settings, masker: PiiMasker) -> None:

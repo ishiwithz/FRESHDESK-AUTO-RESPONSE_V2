@@ -17,7 +17,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from reply_assistant.desk import Desk, DeskError, TicketState, normalise_text
+from reply_assistant.desk import Desk, DeskError, TicketState
 from reply_assistant.drafting import REPLY_GREETING, REPLY_SIGNATURE
 from reply_assistant.freshdesk import FreshdeskError
 from reply_assistant.markdown import to_html
@@ -260,8 +260,6 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
         reason: Annotated[str, Form()] = "",
         reply: Annotated[str, Form()] = "",
     ) -> Any:
-        if normalise_text(reply) == REPLY_GREETING:  # the box is pre-filled with the greeting
-            return back(ticket_id, "Write your reply below the greeting")
         try:
             desk.reject(ticket_id, reason, reply)
         except DeskError as exc:
