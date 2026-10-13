@@ -5,6 +5,8 @@ data/images/*
 !data/images/.gitkeep
 # Reply assistant state and audit log (masked text only, but client tickets)
 data/reply_assistant/
+# Search eval questions (may come from real tickets) and saved runs
+data/eval/
 
 # Secrets
 .env
