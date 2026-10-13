@@ -46,7 +46,8 @@ Delivery 1 runs natively against the machine's PostgreSQL (see `scripts/README.m
 - Past tickets (Phase 5): `uv run python -m ticket_ingestor sync …` (one-year load, then monthly)
 - One ticket, no writes: `uv run python -m ticket_ingestor ticket 12345 --dry-run` (Phase 5)
 - Test database: `docker compose up -d postgres` (127.0.0.1:5433, throwaway)
-- Tests: `uv run pytest -q` (unit) · `uv run pytest -q tests/integration` (needs the test database) · `uv run pytest tests/eval`
+- Tests: `uv run pytest -q` (unit) · `uv run pytest -q tests/integration` (needs the test database)
+- Search eval: `uv run python -m tests.eval.run` (calls the embedding model, so it is not part of pytest; real questions in git-ignored `data/eval/questions.yaml`, template `tests/eval/questions.example.yaml`)
 - Lint/type: `uv run ruff check . && uv run ruff format --check . && uv run mypy kb_core guide_ingestor ticket_ingestor admin_ui reply_assistant`
 - Use `uv run --offline …` when the network is flaky (the lock is fully synced).
 - Review portal: `uv run python -m reply_assistant serve` (http://127.0.0.1:8090) ·
