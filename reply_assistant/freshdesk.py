@@ -1,7 +1,8 @@
 """Freshdesk v2 client of the reply assistant.
 
-Read-only except one write: `add_private_note`, called only from the Approve action, always with
-`private: true` (hard rule 1 as amended for the reply assistant, spec section 3).
+Read-only except one write: `add_private_note`. The note is posted when a reviewer approves a
+draft or posts their own reply (Approve, Reject or Retry), always with `private: true` (hard
+rule 1 as amended for the reply assistant, spec section 3).
 """
 
 from __future__ import annotations

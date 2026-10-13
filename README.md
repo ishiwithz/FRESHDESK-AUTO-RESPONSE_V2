@@ -38,7 +38,7 @@ PostgreSQL 18.
    | `DRAFT_MODEL` | The model that writes the reply drafts (on Azure: the deployment name). It has no default. |
    | `DRAFT_PRICE_INPUT_PER_MTOK`, `DRAFT_PRICE_OUTPUT_PER_MTOK` | US dollars per million tokens of `DRAFT_MODEL`. They are only for the cost shown on the page and have no defaults: if you leave them out, the page shows no cost. |
    | `FRESHDESK_DOMAIN` | Your Freshdesk address, for example `yourcompany.freshdesk.com`. |
-   | `FRESHDESK_API_KEY` | A Freshdesk API key. The portal reads tickets with it and, when a reviewer approves, adds one private note. |
+   | `FRESHDESK_API_KEY` | A Freshdesk API key. The portal reads tickets with it and posts one private note when a reviewer approves or rejects a draft. |
    | `REPLY_COMPANIES` | The Freshdesk companies the portal may show, by exact name, comma-separated. For the demo and the first pilot weeks: `Freshdesk Auto Response`. Any other company is refused. |
 
    The other settings in `.env.example` have working defaults. `REPLY_UI_PORT` (default 8090) and
@@ -92,6 +92,12 @@ The portal keeps its files in `data/reply_assistant/` (git-ignored): `state.json
 drafts), `reviews.jsonl` (one line per finished review) and `audit.jsonl` (every note posted to
 Freshdesk). They hold masked text only, but they come from client tickets: do not share them.
 
+**Start the pilot from zero.** The accuracy figures come from `reviews.jsonl`, and tests with the
+portal (or the demo version) leave lines in it. Before the first pilot review, stop the portal and
+move the file aside, for example rename `data/reply_assistant/reviews.jsonl` to
+`reviews-2026-10-14.jsonl`. Leave `audit.jsonl` and `state.json` where they are: they stop a note
+from being posted twice.
+
 ## For pilot reviewers
 
 The pilot runs for 2 weeks or until about 300 tickets are reviewed. You check the AI's drafts. The
@@ -140,7 +146,8 @@ On the right is the draft. Every draft has the same shape: `Hi,` at the top, the
 
 If the page says **Approve blocked**, the draft contains personal data from the ticket or a
 placeholder that does not belong there. Edit the draft or reject it. If it says **No usable
-draft**, the AI gave nothing to post: reject it and write the reply yourself.
+draft**, the AI gave nothing to post, so there is no Approve button: reject it (the reason is
+already filled in) and write the reply yourself in the second box.
 
 ### Approve, or reject
 
@@ -158,7 +165,9 @@ still holds a `<...>` placeholder. Replace the placeholder with the real value o
 
 Each ticket is reviewed once. When you are done the ticket shows its rating and the note id, and
 the box is closed. **Draft again** replaces the draft and anything you changed in the box (the page
-asks first). It is not available after a review.
+asks first). It is not available after a review. A reviewed ticket stays posted when you fetch
+another company or week: it stays in the list, and fetching its company again never loads it as a
+new ticket, so its note is never posted twice.
 
 ### The ratings
 
