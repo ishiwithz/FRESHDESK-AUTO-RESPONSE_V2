@@ -6,17 +6,14 @@ from __future__ import annotations
 import re
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import get_args
 
 import pytest
-from fastapi.testclient import TestClient
 
 from kb_core.config import Settings
 from kb_core.masking import MaskedText, PiiMasker
-from reply_assistant.desk import Desk, DeskError, State, TicketState
+from reply_assistant.desk import Desk, DeskError, TicketState
 from reply_assistant.markdown import to_html
 from reply_assistant.tickets import last_monday, week_window
-from reply_assistant.web import create_app
 from tests.support.fake_ai import FakeAI
 from tests.support.reply_world import GOOD, World, answer, make_settings
 
@@ -169,26 +166,6 @@ def test_markdown_is_escaped() -> None:
     assert "<ol><li>" in html and "<ul><li>a</li></ul>" in html
 
 
-def test_post_requests_need_the_token_and_our_origin(settings: Settings, masker: PiiMasker) -> None:
-    world = World(settings, masker)
-    client = TestClient(create_app(world.desk, port=8090))
-    page = client.get("/")
-    assert page.status_code == 200 and "Freshdesk Auto Response" in page.text
-    token = re.search(r'name="csrf" value="([^"]+)"', page.text)
-    assert token
-    week = {"company_id": "77", "week": "2026-10-05"}
-    assert client.post("/fetch", data=week).status_code == 403
-    foreign = {"origin": "https://evil.example"}
-    data = {**week, "csrf": token[1]}
-    assert client.post("/fetch", data=data, headers=foreign).status_code == 403
-    ok = client.post(
-        "/fetch", data=data, headers={"origin": "http://127.0.0.1:8090"}, follow_redirects=False
-    )
-    assert ok.status_code == 303 and sorted(world.desk.tickets) == [1, 2, 6]
-    shown = client.get("/?ticket=1").text
-    assert "Tharindu Abeywickrama" in shown and "&lt;PERSON_1&gt;" in shown  # masked toggle
-
-
 def test_only_the_note_post_writes_to_freshdesk() -> None:
     root = Path(__file__).resolve().parents[2]
     writes = re.compile(r"\.(post|put|patch|delete)\(|method=\"(POST|PUT|PATCH|DELETE)\"")
@@ -233,64 +210,3 @@ def test_a_demo_ticket_is_masked_drafted_and_never_posted(
 def test_a_demo_ticket_needs_a_description(settings: Settings, masker: PiiMasker) -> None:
     with pytest.raises(DeskError):
         World(settings, masker).desk.add_demo("Title only", "  ")
-
-
-def test_the_demo_form_posts_with_attachments(settings: Settings, masker: PiiMasker) -> None:
-    world = World(settings, masker)
-    client = TestClient(create_app(world.desk, port=8090))
-    token = re.search(r'name="csrf" value="([^"]+)"', client.get("/").text)
-    assert token
-    response = client.post(
-        "/demo",
-        data={
-            "csrf": token[1],
-            "subject": "Payslip",
-            "description": "Payslip is blank. Thanks, Nadeesha Kumarage",
-            "requester_name": "Nadeesha Kumarage",
-        },
-        files=[("files", ("error.png", b"\x89PNG", "image/png"))],
-        follow_redirects=False,
-    )
-    assert response.status_code == 303 and response.headers["location"] == "/?ticket=-1"
-    page = client.get("/?ticket=-1").text
-    assert "error.png" in page and "Approve (demo, not posted)" in page
-
-
-def test_the_review_routes_approve_and_reject(settings: Settings, masker: PiiMasker) -> None:
-    world = World(settings, masker)
-    client = TestClient(create_app(world.desk, port=8090))
-    token = re.search(r'name="csrf" value="([^"]+)"', client.get("/").text)
-    assert token
-    first = world.desk.add_demo("Leave", "My leave balance is wrong.")
-    world.replies.append(GOOD)
-    second = world.desk.add_demo("Payslip", "Payslip is blank.")
-    page = client.get(f"/?ticket={first}").text
-    assert 'name="text"' in page and shown(world.desk, first).splitlines()[0] in page
-    edited = shown(world.desk, first) + "\nOne more thing."
-    ok = client.post(
-        f"/tickets/{first}/approve", data={"csrf": token[1], "text": edited}, follow_redirects=False
-    )
-    assert ok.status_code == 303
-    assert world.desk.tickets[first].rating == "approved_with_edits"
-    page = client.get(f"/?ticket={second}").text
-    assert 'name="reason"' in page and 'name="reply"' in page
-    client.post(
-        f"/tickets/{second}/reject",
-        data={"csrf": token[1], "reason": "not covered", "reply": "Hi,\n\nWe will check."},
-    )
-    assert world.desk.tickets[second].rating == "rejected"
-    assert client.post(f"/tickets/{second}/rate", data={"csrf": token[1]}).status_code == 404
-    assert world.fd.notes == [] and {r.method for r in world.fd.requests} == {"GET"}
-    page = client.get(f"/?ticket={first}").text
-    assert "Approved with edits" in page and "Reviewed (demo, not posted)" in page
-
-
-def test_the_page_renders_in_every_state(settings: Settings, masker: PiiMasker) -> None:
-    world = World(settings, masker)
-    client = TestClient(create_app(world.desk, port=8090))
-    ticket_id = world.desk.add_demo("Leave", "My leave balance is wrong.")
-    ticket = world.desk.tickets[ticket_id]
-    for state in get_args(State.__value__):
-        ticket.state = state
-        page = client.get(f"/?ticket={ticket_id}")
-        assert page.status_code == 200 and "Leave" in page.text

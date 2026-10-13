@@ -3,6 +3,8 @@ every POST, since Approve writes to Freshdesk."""
 
 from __future__ import annotations
 
+import csv
+import io
 import secrets
 from datetime import date, datetime
 from pathlib import Path
@@ -11,11 +13,12 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 
-from reply_assistant.desk import Desk, DeskError, TicketState
+from reply_assistant.desk import Desk, DeskError, TicketState, normalise_text
+from reply_assistant.drafting import REPLY_GREETING, REPLY_SIGNATURE
 from reply_assistant.freshdesk import FreshdeskError
 from reply_assistant.markdown import to_html
 from reply_assistant.tickets import last_monday
@@ -28,7 +31,7 @@ STATE_LABELS = {
     "drafting": "Drafting…",
     "ready": "Draft ready",
     "posting": "Posting…",
-    "posted": "Approved → Posted ✓",
+    "posted": "Reviewed → Posted ✓",
     "post_failed": "Post failed",
     "failed": "Draft failed",
     "stale": "Changed — draft again",
@@ -39,6 +42,88 @@ RATING_LABELS = {
     "approved_with_edits": "Approved with edits",
     "rejected": "Rejected",
 }
+# The columns of reviews.csv: the keys of a line of reviews.jsonl, in the order Desk writes them.
+REVIEW_COLUMNS = (
+    "at",
+    "ticket_id",
+    "demo",
+    "rating",
+    "draft_version",
+    "kind",
+    "confidence",
+    "reason_masked",
+    "note_id",
+    "cost_usd",
+)
+FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")  # a spreadsheet would run a cell starting so
+
+
+def percent(count: int, total: int) -> str:
+    """`count` of `total` as a whole percentage, halves rounded up; an en dash when `total` is 0."""
+    return f"{(200 * count + total) // (2 * total)}%" if total else "\N{EN DASH}"
+
+
+def safe_cell(value: Any) -> Any:
+    """A CSV cell that a spreadsheet will not run as a formula (the reason is typed by a person)."""
+    if isinstance(value, str) and value.startswith(FORMULA_STARTS):
+        return "'" + value
+    return value
+
+
+def pilot_line(accuracy: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """The figures of the header line: live reviews with the share of each rating, and the number
+    of demo reviews, which are counted apart."""
+    live = accuracy["live"]
+    total = live["reviewed"]
+    return {
+        "reviewed": total,
+        "as_is": percent(live["approved_as_is"], total),
+        "edits": percent(live["approved_with_edits"], total),
+        "rejected": percent(live["rejected"], total),
+        "demo": accuracy["demo"]["reviewed"],
+    }
+
+
+def unmasked(ticket: TicketState, text: str) -> str:
+    """`text` with the real values put back, while the ticket's mask session is loaded."""
+    return ticket.prepared.session.unmask(text) if ticket.prepared else text
+
+
+def ticket_row(ticket: TicketState) -> dict[str, Any]:
+    """What the ticket list needs."""
+    return {
+        "t": ticket,
+        "label": STATE_LABELS.get(ticket.state, ticket.state),
+        "subject": unmasked(ticket, ticket.subject_masked),
+    }
+
+
+def ticket_view(ticket: TicketState) -> dict[str, Any]:
+    """What the page needs for the selected ticket. Every text is unmasked when the session is
+    loaded and masked after a restart; the template escapes it (the Markdown is escaped by
+    `to_html`)."""
+    prepared, latest = ticket.prepared, ticket.latest
+    session = prepared.session if prepared else None
+    draft = unmasked(ticket, latest.masked_reply) if latest else ""
+    final = unmasked(ticket, ticket.final_masked) if ticket.final_masked else ""
+    reviewed_at = (ticket.reviewed_at or "")[:16].replace("T", " ")
+    return {
+        **ticket_row(ticket),
+        "messages": prepared.view.messages if prepared else [],
+        "masked": "\n\n".join(p.text for p in prepared.parts) if prepared else "",
+        "attachments": prepared.view.attachments if prepared else 0,
+        "attachment_names": prepared.view.attachment_names if prepared else (),
+        "can_review": ticket.state == "ready" and prepared is not None and latest is not None,
+        # the edit box holds the whole draft; an unusable draft (no text) gets the fixed format
+        "edit_text": draft or f"{REPLY_GREETING}\n\n\n\n{REPLY_SIGNATURE}",
+        "reply_start": f"{REPLY_GREETING}\n\n",
+        "draft_html": Markup(to_html(draft)) if draft else None,
+        "draft_masked": session is None,
+        "final_html": Markup(to_html(final)) if final else None,
+        "reason": unmasked(ticket, ticket.reason_masked) if ticket.reason_masked else "",
+        "reviewed_at": reviewed_at,
+        "notes": session.unmask(latest.notes) if latest and session else "",
+    }
 
 
 def create_app(desk: Desk, *, port: int) -> FastAPI:
@@ -69,32 +154,6 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
         url = f"/?ticket={ticket_id}" if ticket_id else "/"
         return RedirectResponse(url, status_code=303)
 
-    def view(ticket: TicketState) -> dict[str, Any]:
-        prepared = ticket.prepared
-        session = prepared.session if prepared else None
-        latest = ticket.latest
-        reply_html, draft_text = None, ""
-        if latest is not None and session is not None and latest.masked_reply:
-            draft_text = session.unmask(latest.masked_reply)
-            reply_html = Markup(to_html(draft_text))
-        versions = []
-        for d in ticket.drafts:
-            unmasked = session.unmask(d.masked_reply) if session else d.masked_reply
-            versions.append({"draft": d, "html": Markup(to_html(unmasked))})
-        return {
-            "t": ticket,
-            "label": STATE_LABELS.get(ticket.state, ticket.state),
-            "subject": session.unmask(ticket.subject_masked) if session else ticket.subject_masked,
-            "messages": prepared.view.messages if prepared else [],
-            "masked": "\n\n".join(p.text for p in prepared.parts) if prepared else "",
-            "attachments": prepared.view.attachments if prepared else 0,
-            "attachment_names": prepared.view.attachment_names if prepared else (),
-            "reply_html": reply_html,
-            "draft_text": draft_text,
-            "notes": session.unmask(latest.notes) if latest and session else "",
-            "versions": versions,
-        }
-
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request, ticket: int | None = None) -> HTMLResponse:
         companies, company_error = [], None
@@ -119,11 +178,25 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
                 "busy": desk.busy,
                 "error": error,
                 "counters": desk.counters(),
-                "tickets": [view(t) for t in tickets],
-                "selected": view(selected) if selected else None,
+                "pilot": pilot_line(desk.accuracy()),
+                "tickets": [ticket_row(t) for t in tickets],
+                "selected": ticket_view(selected) if selected else None,
                 "rating_labels": RATING_LABELS,
                 "to_draft": len(desk.to_draft()),
             },
+        )
+
+    @app.get("/reviews.csv")
+    def reviews_csv() -> Response:
+        out = io.StringIO()
+        writer = csv.writer(out)
+        writer.writerow(REVIEW_COLUMNS)
+        for entry in desk.review_entries():
+            writer.writerow(safe_cell(entry.get(column)) for column in REVIEW_COLUMNS)
+        return Response(
+            out.getvalue(),
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="reviews.csv"'},
         )
 
     @app.post("/fetch", dependencies=guarded)
@@ -187,8 +260,18 @@ def create_app(desk: Desk, *, port: int) -> FastAPI:
         reason: Annotated[str, Form()] = "",
         reply: Annotated[str, Form()] = "",
     ) -> Any:
+        if normalise_text(reply) == REPLY_GREETING:  # the box is pre-filled with the greeting
+            return back(ticket_id, "Write your reply below the greeting")
         try:
             desk.reject(ticket_id, reason, reply)
+        except DeskError as exc:
+            return back(ticket_id, str(exc))
+        return back(ticket_id)
+
+    @app.post("/tickets/{ticket_id}/retry", dependencies=guarded)
+    def retry(ticket_id: int) -> Any:
+        try:
+            desk.retry_post(ticket_id)
         except DeskError as exc:
             return back(ticket_id, str(exc))
         return back(ticket_id)
