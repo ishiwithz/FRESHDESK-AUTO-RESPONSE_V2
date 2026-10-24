@@ -46,10 +46,10 @@ def test_run_forever_logs_stopped(
     scheduler.start.side_effect = lambda: logging.getLogger("kb_core.service").info("running")
 
     with caplog.at_level(logging.INFO, logger="kb_core.service"):
-        run_forever(scheduler, "guide_ingestor")
+        run_forever(scheduler, "feedback_service")
 
     assert [(r.getMessage(), r.__dict__.get("service")) for r in caplog.records] == [
-        ("scheduler started", "guide_ingestor"),
+        ("scheduler started", "feedback_service"),
         ("running", None),
-        ("scheduler stopped", "guide_ingestor"),
+        ("scheduler stopped", "feedback_service"),
     ]

@@ -21,7 +21,5 @@ RUN uv sync --locked --no-dev
 # Build fails if the spaCy model is missing
 RUN python -c "import spacy; spacy.load('en_core_web_lg')"
 
-RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin kb \
-    && mkdir -p /kb/user-guides /kb/images \
-    && chown kb:kb /kb/images
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin kb
 USER kb

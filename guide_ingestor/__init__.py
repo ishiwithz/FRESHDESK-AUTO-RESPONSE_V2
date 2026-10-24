@@ -1,1 +1,0 @@
-"""guide_ingestor package."""

@@ -136,7 +136,7 @@ def _ruff_tid251(code: str, path: str) -> subprocess.CompletedProcess[str]:
     ],
 )
 def test_ruff_bans_issue_masked_text_outside_the_masking_package(code: str) -> None:
-    done = _ruff_tid251(code, "reply_assistant/draft.py")
+    done = _ruff_tid251(code, "draft_service/draft.py")
     assert done.returncode == 1 and "TID251" in done.stdout, done.stdout + done.stderr
 
 
@@ -149,5 +149,5 @@ def test_ruff_allows_issue_masked_text_inside_masking_and_tests(path: str) -> No
 
 def test_the_ban_check_writes_nothing_into_the_repo() -> None:
     before = {p.name for p in REPO.iterdir()}
-    _ruff_tid251("from kb_core.masking import issue_masked_text\n", "reply_assistant/draft.py")
+    _ruff_tid251("from kb_core.masking import issue_masked_text\n", "draft_service/draft.py")
     assert {p.name for p in REPO.iterdir()} == before
