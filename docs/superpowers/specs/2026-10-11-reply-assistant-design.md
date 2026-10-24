@@ -1,8 +1,45 @@
 # Reply Assistant (management demo): Design
 
-Date: 2026-10-11 · Owner: PeoplesHR support lead (the "owner") · Status: draft for owner approval
+Date: 2026-10-11, amended 2026-10-13 (§0) · Owner: PeoplesHR support lead (the "owner") · Status: built as the demo; amended for the Phase 4 pilot
 Builds on: `docs/design.md` (the knowledge-base spec), Phase 2 (guides, pushed at 41619b2), Phase 3 (masking, in progress:
 `docs/superpowers/plans/2026-10-11-phase-3-masking.md`).
+
+## 0. Amendment for the Phase 4 pilot (owner, 2026-10-13; decision 77)
+
+The demo described below became **Phase 4 — Pilot with human review** (`docs/build-phases.md`): 2 weeks
+or about 300 reviewed tickets. Where this section and the rest of the document disagree, this section wins.
+
+- **Draft format** (replaces the house style of §1 and §4.2 step 5): every draft is
+
+  ```
+  Hi,
+  [draft reply]
+  AI Auto Reply Agent
+  ```
+
+  No name in the greeting. The rules on grounding, asking for missing details and not claiming knowledge
+  of the client's data stay.
+- **Review** (replaces Reject-with-comment and the AI rewrite of §4.3, and the "no editing" non-goal):
+  - the draft is shown in an editable box; the reviewer may change it and then approves it;
+  - or the reviewer rejects it, gives a reason (required) and writes the correct reply;
+  - the approved draft, or the reviewer's own reply, is posted as a Freshdesk **private note** (still
+    the only write; it is audited and idempotent). Nothing is sent to customers.
+- **Rating** (replaces the three ratings of §4.3 and the first-draft rule of §8): every reviewed draft
+  gets one rating, set by the review itself:
+  - **Approved as-is**: approved and posted unchanged;
+  - **Approved with edits**: the reviewer changed the text before approving;
+  - **Rejected** (with the reason): the reviewer wrote the reply.
+
+  The page shows the share of each rating: the pilot's accuracy figure. Masked text only is stored
+  (the reviewer's edited text and own replies are masked in the ticket's session before they are stored).
+- **Logins** (replaces "no login, only the owner" of §2 and §3, Phase 4b): a login page; one `Admin`
+  account whose first password comes from `ADMIN_DEFAULT_PASSWORD` in `.env` and must be changed at first
+  login; Admin creates users, locks and unlocks them and resets their passwords on a user management page;
+  other users sign in with their corporate e-mail and review tickets. The rules of `docs/design.md`
+  §4.7 apply (argon2id, lockout, server-side sessions, CSRF, server-side permission checks). Each
+  approval, rejection and post records which user did it.
+- **Search eval** (`tests/eval`) and a README for reviewers are part of Phase 4.
+- **Past tickets** in drafts come with Phase 5; automatic draft notes with Phase 6a.
 
 ## 1. Intent and why
 

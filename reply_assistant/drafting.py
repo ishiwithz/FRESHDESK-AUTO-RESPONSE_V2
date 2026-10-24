@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -25,6 +26,23 @@ PROMPT_FILE = Path(__file__).parent / "prompts" / "draft.md"
 MAX_HIT_CHARS = 6000
 MAX_QUERY_CHARS = 4000
 K_GUIDES = 6
+REPLY_GREETING = "Hi,"
+REPLY_SIGNATURE = "AI Auto Reply Agent"
+GREETING_SPAN = 60  # a "," or "!" within this many characters ends a greeting
+GREETING_WORDS = 6  # a greeting line with no such mark is this short at most
+_GREETING_LINE = re.compile(r"(hi|hello|dear|good\s+(morning|afternoon|evening))\b", re.IGNORECASE)
+_SIGN_OFFS = frozenset(
+    {
+        "ai auto reply agent",
+        "regards",
+        "best regards",
+        "kind regards",
+        "warm regards",
+        "thanks",
+        "thank you",
+        "sincerely",
+    }
+)
 
 type Kind = Literal["how_to", "incident", "unclear"]
 type Confidence = Literal["high", "check", "low"]
@@ -78,7 +96,6 @@ class Draft:
     output_tokens: int
     cost_usd: float | None
     blocked: str | None = None  # why Approve is blocked, if it is
-    comment: str | None = None  # the masked reviewer comment that asked for this version
     created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
 
@@ -169,13 +186,44 @@ def check(
         confidence = "check"
     blocked = None
     if any(leak.echo or leak.layer == 1 for leak in session.find_leaks(out.reply)):
-        blocked = "draft contains personal data from the ticket; rewrite"
+        blocked = "draft contains personal data from the ticket; edit or reject it"
     elif session.stray_placeholders(out.reply):
-        blocked = "draft holds a placeholder the ticket never had; rewrite"
+        blocked = "draft holds a placeholder the ticket never had; edit or reject it"
     if blocked:
         confidence = "low"
     fixed = out.model_copy(update={"guide_sections_used": used, "confidence": confidence})
     return fixed, [section_label(by_id[i]) for i in used], blocked
+
+
+def _after_greeting(line: str) -> str:
+    """The first line without its greeting. A line that does not start with a greeting word is
+    kept as it is. Otherwise: with a "," or "!" in its first 60 characters, the text after the mark
+    stays (it may be empty); with no such mark, a short line (up to 6 words) is only a greeting and
+    a longer one is kept, since it carries content."""
+    text = line.strip()
+    if not _GREETING_LINE.match(text):
+        return line
+    marks = [i for i in (text.find(","), text.find("!")) if 0 <= i < GREETING_SPAN]
+    if marks:
+        return text[min(marks) + 1 :].strip()
+    return "" if len(text.split()) <= GREETING_WORDS else line
+
+
+def format_reply(body: str) -> str:
+    """The fixed reply format: "Hi," above the body and the signature below it. A greeting or a
+    sign-off the model wrote anyway is dropped first. An empty body stays empty."""
+    lines = body.strip().splitlines()
+    if lines:
+        lines[0] = _after_greeting(lines[0])
+    while True:
+        while lines and not lines[-1].strip():
+            lines.pop()
+        if lines and lines[-1].strip().rstrip(",.!").rstrip().lower() in _SIGN_OFFS:
+            lines.pop()
+        else:
+            break
+    text = "\n".join(lines).strip()
+    return f"{REPLY_GREETING}\n\n{text}\n\n{REPLY_SIGNATURE}" if text else ""
 
 
 def warnings(session: MaskSession, masked_reply: str) -> list[tuple[str, str]]:
@@ -187,6 +235,23 @@ def warnings(session: MaskSession, masked_reply: str) -> list[tuple[str, str]]:
     ]
 
 
+def _unusable(version: int, answer: JsonAnswer, price: float | None, why: str) -> Draft:
+    """A draft that cannot be approved: no reply text, so the engineer writes it manually."""
+    return Draft(
+        version=version,
+        masked_reply="",
+        kind="unclear",
+        confidence="low",
+        sections=[],
+        asked=[],
+        notes=f"{why}; write this reply manually.",
+        input_tokens=answer.input_tokens,
+        output_tokens=answer.output_tokens,
+        cost_usd=price,
+        blocked="no usable draft",
+    )
+
+
 def draft(
     prepared: Prepared,
     ai: AIClient,
@@ -194,37 +259,19 @@ def draft(
     settings: Settings,
     *,
     version: int = 1,
-    previous: Draft | None = None,
-    comment: MaskedText | None = None,
 ) -> Draft:
-    """One draft version for a prepared ticket; a rewrite passes the previous draft and the
-    reviewer's masked comment."""
+    """One draft version for a prepared ticket. The model writes the body only; format_reply adds
+    the greeting and the signature before the leak gate runs."""
     session = prepared.session
     hits = searcher(search_query(prepared.view), prepared.view.company_id, session)
-    parts = [prepared.conversation]
-    if previous is not None and comment is not None:
-        parts.append(session.mask(f"Your previous draft:\n{previous.masked_reply}"))
-        parts.append(comment)
-    prompt = join_masked("\n\n---\n\n", parts)
-    out, answer = _ask(ai, prompt, instructions(hits))
+    out, answer = _ask(ai, prepared.conversation, instructions(hits))
     price = cost(answer, settings)
-    masked_comment = comment.text if comment is not None else None
     if out is None:
-        return Draft(
-            version=version,
-            masked_reply="",
-            kind="unclear",
-            confidence="low",
-            sections=[],
-            asked=[],
-            notes="The model returned malformed JSON twice; write this reply manually.",
-            input_tokens=answer.input_tokens,
-            output_tokens=answer.output_tokens,
-            cost_usd=price,
-            blocked="no usable draft",
-            comment=masked_comment,
-        )
-    checked, labels, blocked = check(out, hits, session)
+        return _unusable(version, answer, price, "The model returned malformed JSON twice")
+    reply = format_reply(out.reply)
+    if not reply:
+        return _unusable(version, answer, price, "The model's reply had no body")
+    checked, labels, blocked = check(out.model_copy(update={"reply": reply}), hits, session)
     log.info(
         "draft made",
         extra={
@@ -248,5 +295,4 @@ def draft(
         output_tokens=answer.output_tokens,
         cost_usd=price,
         blocked=blocked,
-        comment=masked_comment,
     )

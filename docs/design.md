@@ -16,15 +16,19 @@ Python ingestion services and stored in PostgreSQL + pgvector.
 
 In scope:
 - `kb-guide-ingestor`: loads PeoplesHR user-guide PDFs from a folder.
-- `kb-ticket-ingestor`: loads Freshdesk tickets **closed** the previous day.
+- `kb-ticket-ingestor`: loads Freshdesk tickets **closed** in the last year once, then the previous
+  month's closed tickets every month (Phase 5, decision 77).
 - `kb_core`: shared package for masking, chunking, embedding, storage and search.
-- `kb_core.search()`: the function the reply service will call (the reply service itself is out of scope).
+- `kb_core.search()`: the function the reply service calls.
+- The review portal (`reply_assistant`, Phase 4 pilot; `docs/build-phases.md` and the reply-assistant
+  design): drafts replies to open tickets, which logged-in reviewers approve, edit or reject; approved
+  replies are posted as Freshdesk private notes.
 - `kb-admin` (**deferred** — a later improvement, not part of Delivery 1): a small web page where the
   single `Admin` account uploads, replaces and removes user
   guides; staff with official email accounts can view the guide list and ingest status (§4.7).
 
-Out of scope now: the reply service, ticket/answer review UI, webhooks, Redis/queues, Kubernetes, history backfill
-(keep the command stub), client product-version filtering.
+Out of scope now: automatic draft notes and automatic replies (Phase 6), webhooks, Redis/queues,
+Kubernetes, client product-version filtering.
 
 ## 2. Decisions
 
@@ -161,6 +165,9 @@ Tolerate ±10% on counts in tests.
 
 ### 4.7 Guide admin UI (`kb-admin`)
 
+> **Later improvement** (decision 77). The account, password, lockout, session and CSRF rules below are
+> reused by the Phase 4b logins of the review portal; the guide pages wait.
+
 A small server-rendered web app (FastAPI + Jinja2, plain HTML forms, no JavaScript required) for a few
 staff on the office network / VPN. It serves HTTP; the company reverse proxy in front of it provides HTTPS.
 
@@ -245,13 +252,13 @@ the page shows the run's error. Database unavailable → 503 page.
 ### 5.1 When it runs
 | Mode | When | Behaviour |
 | --- | --- | --- |
-| Daily sync | 02:00 Asia/Colombo | Window = previous calendar day 00:00–23:59:59 Asia/Colombo (convert to UTC for the API). List tickets with `updated_since` = window start, `include=stats`, `order_by=updated_at`, `order_type=asc`, `per_page=100`, paging to the end. Keep status 5 whose `stats.closed_at` is inside the window. |
-| Catch-up | Automatic | `sync_state('freshdesk_daily').cursor.last_completed_day`; the next run processes every missed day in order. A day is marked complete only when it finishes. |
-| One day on demand | `sync --date YYYY-MM-DD` | Re-runs that day (idempotent). |
-| Backfill | Not now | Keep `backfill --from YYYY-MM` as a stub that exits with "not enabled"; when built it must respect the 5-year limit. |
+| One-time load | Once, on demand (Phase 5) | Closed (5) tickets whose `stats.closed_at` falls in the last 12 months (Asia/Colombo), loaded month by month, oldest first. Resumable: a month is marked complete only when it finishes. |
+| Monthly sync | 1st of month, 02:00 Asia/Colombo | Window = the previous calendar month, 00:00 on the 1st to the end of its last day, Asia/Colombo (convert to UTC for the API). List tickets with `updated_since` = window start, `include=stats`, `order_by=updated_at`, `order_type=asc`, `per_page=100`, paging to the end. Keep status 5 whose `stats.closed_at` is inside the window. |
+| Catch-up | Automatic | `sync_state('freshdesk_monthly').cursor.last_completed_month`; the next run processes every missed month in order. A month is marked complete only when it finishes. |
+| One month on demand | `sync --month YYYY-MM` | Re-runs that month (idempotent). |
 | Monthly clean-up | 1st of month, 03:00 | Mark tickets with `closed_at < current_date - TICKET_MAX_AGE_YEARS years` inactive (`status_reason='age_limit'`). Never delete. |
 
-Also in each daily run: tickets updated in the window that already exist in the KB but are no longer
+Also in each monthly run: tickets updated in the window that already exist in the KB but are no longer
 Closed (reopened), deleted, or spam → mark inactive.
 
 ### 5.2 Freshdesk client

@@ -3,7 +3,19 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-{% if busy %}<meta http-equiv="refresh" content="3">{% endif %}
+{% if busy %}
+<noscript><meta http-equiv="refresh" content="3"></noscript>
+<script>
+  // While a job runs the page reloads by itself, but not when someone has typed in a box:
+  // a reload would throw their text away.
+  setInterval(function () {
+    var typing = Array.prototype.some.call(
+      document.querySelectorAll("textarea, input[type=text]"),
+      function (el) { return el.value !== el.defaultValue; });
+    if (!typing) { location.reload(); }
+  }, 3000);
+</script>
+{% endif %}
 <title>Reply assistant</title>
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2330; --muted:#6a7280; --line:#dfe3ea;
@@ -22,6 +34,8 @@
   button:disabled { opacity:.45; cursor:not-allowed; }
   .counters { color:var(--muted); font-size:14px; }
   .counters b { color:var(--ink); }
+  .counters a { color:var(--accent); }
+  .counters.accuracy { flex-basis:100%; margin-top:-6px; }
   .banner { padding:10px 20px; }
   .banner.busy { background:#eaf1fc; color:var(--accent); }
   .banner.error { background:#fdecea; color:var(--bad); }
@@ -33,23 +47,35 @@
   .pill { display:inline-block; font-size:12px; padding:1px 8px; border-radius:10px; background:#eceff4; }
   .pill.ready { background:#e3f3ea; color:var(--ok); } .pill.posted { background:var(--ok); color:#fff; }
   .pill.waiting_on_client { background:#f1eee6; color:#6b5b2e; }
-  .pill.failed, .pill.post_failed, .pill.stale, .pill.write_manually { background:#fdecea; color:var(--bad); }
-  .pill.drafting, .pill.rewriting, .pill.posting { background:#eaf1fc; color:var(--accent); }
+  .pill.failed, .pill.post_failed, .pill.stale { background:#fdecea; color:var(--bad); }
+  .pill.drafting, .pill.posting { background:#eaf1fc; color:var(--accent); }
+  .pill.rating { font-size:14px; font-weight:600; padding:2px 12px; }
+  .pill.rating-approved_as_is { background:#e3f3ea; color:var(--ok); }
+  .pill.rating-approved_with_edits { background:#fff5e0; color:var(--warn); }
+  .pill.rating-rejected { background:#fdecea; color:var(--bad); }
   section.detail { padding:20px; overflow:auto; }
   .cols { display:grid; grid-template-columns: 1fr 1fr; gap:20px; }
   .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
   .card h3 { margin:0 0 10px; font-size:15px; }
+  .card h4 { margin:18px 0 6px; font-size:14px; }
   .msg { border-left:3px solid var(--line); padding:4px 12px; margin:0 0 14px; white-space:pre-wrap; }
   .msg.agent { border-color: var(--accent); }
   .msg .who { font-size:13px; color:var(--muted); white-space:normal; }
   .draft p:first-child { margin-top:0; }
+  .draft.final { background:#f8fafc; border:1px solid var(--line); border-radius:6px; padding:4px 12px; }
   .meta { font-size:13px; color:var(--muted); margin-top:12px; border-top:1px dashed var(--line); padding-top:10px; }
   .meta li { margin:2px 0; }
+  .muted { color:var(--muted); font-size:13px; }
+  .plain { white-space:pre-wrap; margin:0 0 6px; }
   .conf-high { color:var(--ok); } .conf-check { color:var(--warn); } .conf-low { color:var(--bad); }
   .blocked { color:var(--bad); font-weight:600; }
   .warn { background:#fff5e0; border:1px solid #f0d9a8; padding:8px 12px; border-radius:6px; margin-top:10px; font-size:14px; }
-  .actions { display:flex; flex-wrap:wrap; gap:10px; margin-top:14px; align-items:flex-start; }
-  .actions textarea { width:100%; min-height:60px; }
+  form.stack { margin:0; }
+  form.stack label { display:block; font-size:13px; color:var(--muted); margin-top:10px; }
+  form.stack textarea { display:block; width:100%; margin:4px 0 6px; color:var(--ink); }
+  form.stack .help { font-size:12px; color:var(--muted); margin:0 0 10px; }
+  form.stack button { margin-top:8px; }
+  form.draft-again { margin-top:14px; }
   details { margin-top:14px; }
   pre.masked { white-space:pre-wrap; background:#f3f4f6; padding:10px; border-radius:6px; font-size:13px; }
   .empty { color:var(--muted); padding:40px; text-align:center; }
@@ -61,7 +87,7 @@
   details.demo textarea { min-height:140px; }
   details.demo .hint { font-size:12px; color:var(--muted); margin:4px 0 0; }
   .pill.demo { background:#f3e8fd; color:#6a2c9e; }
-  .pill.approved_demo { background:#e3f3ea; color:var(--ok); }
+  .pill.reviewed_demo { background:#e3f3ea; color:var(--ok); }
   @media (max-width: 1000px) { main { grid-template-columns: 1fr; } .cols { grid-template-columns: 1fr; } }
 </style>
 </head>
@@ -82,10 +108,11 @@
   </form>
   <div class="counters">
     <b>{{ counters.tickets }}</b> tickets · <b>{{ counters.drafted }}</b> drafted ·
-    <b>{{ counters.posted }}</b> posted ·{% if counters.approved_demo %} <b>{{ counters.approved_demo }}</b> demo approved ·{% endif %} <b>{{ counters.rejected }}</b> rejected ·
+    <b>{{ counters.posted }}</b> posted ·
     <b>{{ counters.waiting }}</b> waiting on client ·
     avg cost/draft <b>{% if counters.avg_cost is not none %}${{ '%.4f' % counters.avg_cost }}{% else %}–{% endif %}</b>
   </div>
+  <div class="counters accuracy">Pilot: <b>{{ pilot.reviewed }} reviewed</b> · as-is <b>{{ pilot.as_is }}</b> · with edits <b>{{ pilot.edits }}</b> · rejected <b>{{ pilot.rejected }}</b> · Demo: <b>{{ pilot.demo }} reviewed</b> · <a href="/reviews.csv">reviews.csv</a></div>
 </header>
 {% if busy %}<div class="banner busy">{{ busy }}… (the page refreshes by itself)</div>{% endif %}
 {% if error %}<div class="banner error">{{ error }}</div>{% endif %}
@@ -119,6 +146,7 @@
   <section class="detail">
   {% if selected %}
     {% set t = selected.t %}
+    {% set reviewing = t.state in ('posted', 'reviewed_demo', 'posting', 'post_failed') %}
     <h2 style="margin-top:0">{% if t.demo %}Demo · {% else %}#{{ t.id }} · {% endif %}{{ selected.subject }} <span class="pill {{ t.state }}">{{ selected.label }}</span></h2>
     {% if t.error %}<div class="banner error" style="border-radius:6px;margin-bottom:12px">{{ t.error }}</div>{% endif %}
     {% if not t.prepared %}<div class="warn">This ticket is not loaded since the page restarted. Click Fetch to load it again.</div>{% endif %}
@@ -136,11 +164,64 @@
         {% endif %}
       </div>
       <div class="card">
-        <h3>Draft{% if t.latest %} v{{ t.latest.version }}{% endif %}</h3>
+        <h3>{% if reviewing %}Review{% else %}Draft{% if t.latest %} v{{ t.latest.version }}{% endif %}{% endif %}</h3>
         {% if t.state == 'waiting_on_client' %}
           <p>The last public message is ours: nothing to draft.</p>
-        {% elif selected.reply_html %}
-          <div class="draft">{{ selected.reply_html }}</div>
+        {% elif reviewing %}
+          {% if t.rating %}
+          <p><span class="pill rating rating-{{ t.rating }}">{{ rating_labels.get(t.rating, t.rating) }}</span>
+            {% if selected.reviewed_at %}<span class="muted">{{ selected.reviewed_at }} UTC</span>{% endif %}</p>
+          {% endif %}
+          {% if selected.reason %}
+          <h4>Why the draft was rejected</h4>
+          <p class="plain">{{ selected.reason }}</p>
+          {% endif %}
+          {% if selected.final_html %}
+          <h4>{% if t.state == 'posted' %}Posted as a private note{% elif t.state == 'reviewed_demo' %}Final reply (demo, not posted){% else %}Reply to post{% endif %}</h4>
+          <div class="draft final">{{ selected.final_html }}</div>
+          {% endif %}
+          {% if t.state == 'posted' %}
+            {% if t.note_id %}<p class="meta">Freshdesk private note {{ t.note_id }}{% if t.posted_version %} · draft v{{ t.posted_version }}{% endif %}</p>{% endif %}
+            {% if not t.rating %}<div class="warn">This note was posted by an earlier version of this page. Its review was not recorded.</div>{% endif %}
+          {% elif t.state == 'posting' %}
+            <p>The note is being posted. Reload the page in a moment.</p>
+          {% elif t.state == 'post_failed' %}
+            {% if t.pending_text is not none %}
+            <p>The note was not posted. Your review is kept: try again.</p>
+            <form method="post" action="/tickets/{{ t.id }}/retry" onsubmit="this.querySelector('button').disabled=true">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button>Retry posting</button>
+            </form>
+            {% else %}
+            <p>The page restarted before this note was confirmed, so your text is gone. Check the ticket in Freshdesk for the note first, then review the draft again.</p>
+            <form method="post" action="/tickets/{{ t.id }}/retry" onsubmit="this.querySelector('button').disabled=true">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <button class="secondary">Review again</button>
+            </form>
+            {% endif %}
+          {% endif %}
+          {% if selected.draft_html and t.rating != 'approved_as_is' %}
+          <details><summary>AI draft v{{ t.latest.version }}{% if selected.draft_masked %} (masked){% endif %}</summary>
+            <div class="draft">{{ selected.draft_html }}</div></details>
+          {% endif %}
+        {% elif selected.can_review %}
+          {% if t.latest.blocked %}<p class="blocked">Approve blocked: {{ t.latest.blocked }}{% if selected.no_draft %}. There is nothing to approve: reject it and write your reply below.{% endif %}</p>{% endif %}
+          {% if t.warnings %}
+          <div class="warn"><b>Check these values</b> (new in the draft, usually examples):
+            {% for kind, value in t.warnings %}<br>{{ kind }}: <mark>{{ value }}</mark>{% endfor %}</div>
+          {% endif %}
+          {% if not selected.no_draft %}
+          <form class="stack" method="post" action="/tickets/{{ t.id }}/approve" onsubmit="this.querySelector('button').disabled=true">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <label for="edit-text">Reply to post. Change it if needed.</label>
+            <textarea name="text" id="edit-text" rows="16" required>{{ selected.edit_text }}</textarea>
+            <p class="help">**text** is shown bold. Start a line with "- " or "1. " for a list.</p>
+            <button>{% if t.demo %}Approve (demo, not posted){% else %}Approve and post as private note{% endif %}</button>
+          </form>
+          {% endif %}
+        {% elif selected.draft_html %}
+          <div class="draft">{{ selected.draft_html }}</div>
+          {% if selected.draft_masked %}<p class="muted">Shown masked, as stored.</p>{% endif %}
         {% elif t.latest %}
           <p class="blocked">No usable draft.</p>
         {% else %}
@@ -148,11 +229,6 @@
         {% endif %}
         {% if t.latest %}
           {% set d = t.latest %}
-          {% if d.blocked %}<p class="blocked">Approve blocked: {{ d.blocked }}</p>{% endif %}
-          {% if t.warnings %}
-          <div class="warn"><b>Check these values</b> (new in the draft, usually examples):
-            {% for kind, value in t.warnings %}<br>{{ kind }}: <mark>{{ value }}</mark>{% endfor %}</div>
-          {% endif %}
           <ul class="meta">
             <li>Confidence: <b class="conf-{{ d.confidence }}">{{ d.confidence }}</b> · kind: {{ d.kind }}</li>
             <li>Guide sections: {% if d.sections %}{{ d.sections|join('; ') }}{% else %}none{% endif %}</li>
@@ -160,46 +236,24 @@
             {% if selected.notes %}<li>Note for engineer: {{ selected.notes }}</li>{% endif %}
             <li>Attachments not read: {{ selected.attachments }}</li>
             <li>Cost: {{ d.input_tokens }} in / {{ d.output_tokens }} out tokens{% if d.cost_usd is not none %} · ${{ '%.4f' % d.cost_usd }}{% endif %}</li>
-            {% if t.note_id %}<li>Posted as private note {{ t.note_id }} (draft v{{ t.posted_version }})</li>{% endif %}
           </ul>
         {% endif %}
-        <div class="actions">
-          {% if t.state in ('ready', 'post_failed') and t.latest and not t.latest.blocked and t.prepared %}
-          <form method="post" action="/tickets/{{ t.id }}/approve" onsubmit="this.querySelector('button').disabled=true">
+        {% if selected.can_review %}
+          <h4>Reject this draft</h4>
+          <form class="stack" method="post" action="/tickets/{{ t.id }}/reject" onsubmit="this.querySelector('button').disabled=true">
             <input type="hidden" name="csrf" value="{{ csrf }}">
-            <button>{% if t.demo %}Approve (demo, not posted){% else %}Approve and post as private note{% endif %}</button>
+            <label for="reject-reason">Why is the draft wrong? (masked before it is stored)</label>
+            <textarea name="reason" id="reject-reason" rows="3" required>{{ selected.reason_start }}</textarea>
+            <label for="reject-reply">Your reply, posted instead of the draft</label>
+            <textarea name="reply" id="reject-reply" rows="8" required>{{ selected.reply_start }}</textarea>
+            <button class="danger">{% if t.demo %}Reject (demo, not posted){% else %}Reject and post my reply{% endif %}</button>
           </form>
-          {% endif %}
-          {% if t.prepared and t.state in ('fetched', 'failed', 'stale') %}
-          <form method="post" action="/tickets/{{ t.id }}/draft">
-            <input type="hidden" name="csrf" value="{{ csrf }}">
-            <button class="secondary" {% if busy %}disabled{% endif %}>Draft this ticket</button>
-          </form>
-          {% endif %}
-          {% if t.state == 'ready' and t.prepared %}
-          <form method="post" action="/tickets/{{ t.id }}/reject" style="flex:1 1 100%">
-            <input type="hidden" name="csrf" value="{{ csrf }}">
-            <textarea name="comment" required placeholder="What should change? (masked before the AI sees it)"></textarea>
-            <button class="danger" {% if busy %}disabled{% endif %}>Reject and rewrite ({{ 2 - t.rejections if t.rejections < 2 else 0 }} rewrites left)</button>
-          </form>
-          {% endif %}
-        </div>
-        {% if t.drafts %}
-        <form class="inline" method="post" action="/tickets/{{ t.id }}/rate" style="margin-top:14px">
-          <input type="hidden" name="csrf" value="{{ csrf }}">
-          Rate the first draft:
-          {% for value, label in ratings %}
-            <button name="rating" value="{{ value }}" class="{% if t.rating != value %}secondary{% endif %}">{{ label }}</button>
-          {% endfor %}
-        </form>
         {% endif %}
-        {% if selected.versions|length > 1 %}
-        <details><summary>Earlier versions</summary>
-          {% for v in selected.versions[:-1] %}
-            <div class="card" style="margin-top:10px"><b>v{{ v.draft.version }}</b>{{ v.html }}</div>
-            {% if selected.versions[loop.index].comment %}<p><i>Rejected: {{ selected.versions[loop.index].comment }}</i></p>{% endif %}
-          {% endfor %}
-        </details>
+        {% if t.prepared and t.state in ('fetched', 'ready', 'failed', 'stale') %}
+          <form class="draft-again" method="post" action="/tickets/{{ t.id }}/draft">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <button class="secondary" {% if busy %}disabled{% endif %} title="Sends masked text to the AI model"{% if t.state == 'ready' %} onclick="return confirm('Draft again? This replaces the draft and any changes you made in the box.')"{% endif %}>{% if t.state == 'fetched' %}Draft this ticket{% else %}Draft again{% endif %}</button>
+          </form>
         {% endif %}
       </div>
     </div>
