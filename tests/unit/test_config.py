@@ -22,6 +22,8 @@ def test_defaults(clean_env: None) -> None:
     assert s.tz == "Asia/Colombo" and s.daily_sync_time == time(2, 0) and s.log_level == "INFO"
     assert s.masking_client_patterns_file is None
     assert s.weknora_base_url is None and s.weknora_api_key is None
+    assert s.weknora_kb_id is None and s.weknora_agent_id is None
+    assert s.draft_lookback_days == 30 and s.ui_port == 8000
 
 
 def test_env_example_lists_exactly_the_settings_fields(clean_env: None) -> None:
@@ -63,6 +65,8 @@ def test_crlf_env_file(clean_env: None, tmp_path: Path) -> None:
         ("FRESHDESK_CALLS_PER_MINUTE", "0", "freshdesk_calls_per_minute"),
         ("WEKNORA_BASE_URL", "localhost:8080", "WEKNORA_BASE_URL"),
         ("WEKNORA_BASE_URL", "ftp://x", "WEKNORA_BASE_URL"),
+        ("DRAFT_LOOKBACK_DAYS", "0", "draft_lookback_days"),
+        ("UI_PORT", "70000", "ui_port"),
     ],
 )
 def test_invalid_values_rejected(
