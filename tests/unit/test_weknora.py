@@ -102,6 +102,7 @@ def test_agent_reply_sends_the_masked_query_and_joins_the_answer(clean_env: None
     assert reply == "Please open Leave Entry."
     request = seen[0]
     assert (request.method, request.url.path) == ("POST", "/api/v1/agent-chat/s-9")
+    assert request.headers["Content-Type"] == "application/json"
     assert json.loads(request.content) == {
         "query": "<PERSON_1> cannot apply leave",
         "agent_id": "agent-1",
