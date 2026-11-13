@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% block title %}Ticket #{{ ticket.id }}{% endblock %}
+{% block body %}
+<div><a href="/">&larr; All tickets</a></div>
+<h1>Ticket #{{ ticket.id }}</h1>
+
+{% if message %}<div class="msg warn">{{ message }}</div>{% endif %}
+{% if note_id %}<div class="msg ok">Sent as private note {{ note_id }}. Review it in Freshdesk.</div>{% endif %}
+
+<div class="card">
+  <h2>Ticket details</h2>
+  <dl>
+    <dt>Ticket ID</dt><dd>{{ ticket.id }}</dd>
+    <dt>Title</dt><dd>{{ ticket.subject or "(no title)" }}</dd>
+    <dt>Client name</dt><dd>{{ ticket.client_name or "—" }}</dd>
+    <dt>Client company</dt><dd>{{ ticket.company_name or "—" }}</dd>
+    <dt>Status</dt><dd>{{ ticket.status_name }}</dd>
+    <dt>Description</dt><dd><pre>{{ ticket.description or "(no description loaded)" }}</pre></dd>
+  </dl>
+</div>
+
+{% if not note_id %}
+<div class="card">
+  <h2>AI draft</h2>
+  {% if blocked %}
+  <div class="msg bad" style="margin-top:0">Not sendable: {{ blocked }}</div>
+  {% endif %}
+  {% if draft %}
+    {% for warning in draft.warnings %}
+    <div class="msg warn" style="margin:0 0 12px">{{ warning }}</div>
+    {% endfor %}
+    <div class="note"><pre>{{ note }}</pre></div>
+  {% elif not blocked %}
+  <div class="muted">No draft yet. Drafting sends the masked ticket to WeKnora; nothing is posted to Freshdesk.</div>
+  {% endif %}
+  <div class="bar" style="margin-top:16px">
+    <form method="post" action="/tickets/{{ ticket.id }}/draft">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button type="submit" {{ 'class=primary' if not draft }}>{{ "Draft again" if draft or blocked else "Draft reply" }}</button>
+    </form>
+    {% if draft %}
+    <form method="post" action="/tickets/{{ ticket.id }}/send">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button type="submit" class="primary">Send as private note</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

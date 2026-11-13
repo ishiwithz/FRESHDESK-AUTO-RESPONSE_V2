@@ -53,6 +53,7 @@ class FakeFreshdesk:
         self.notes: list[tuple[int, dict[str, Any]]] = []
         self.refuse_combined_include = False
         self.fail_notes = False
+        self.fail_list = False
 
     def client(self) -> FreshdeskClient:
         settings = Settings(  # type: ignore[call-arg]
@@ -75,6 +76,8 @@ class FakeFreshdesk:
             return httpx.Response(405)
         page = int(request.url.params.get("page", "1"))
         if parts == ["tickets"]:
+            if self.fail_list:
+                return httpx.Response(401)
             if self.refuse_combined_include and "," in request.url.params.get("include", ""):
                 return httpx.Response(400, json={"description": "Validation failed"})
             listed = [self._listed(t, request) for t in self.tickets.values()]
