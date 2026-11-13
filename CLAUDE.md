@@ -16,6 +16,10 @@ models, its reply agent. This repo is the glue around WeKnora:
 Team leads review the AI note inside Freshdesk. There is no login to our system.
 PostgreSQL holds only audit and ratings (AI note ID, ticket ID, version).
 
+Phase 1 drives the draft service from a small operator page (`draft_service/web.py`): ticket list
+with a company filter, ticket details, a Draft button and a Send button. It listens on `127.0.0.1`
+only, every POST needs the page's form token, and tickets and drafts are held in memory only.
+
 **The spec is `docs/design.md` (DRAFT, drawn from `docs/architecture-diagram-weknora.svg`).
 Read it before any task. Do not change decisions in it without asking.**
 
@@ -47,6 +51,7 @@ service (`WEKNORA_BASE_URL`, `WEKNORA_API_KEY`).
 - Lint/type: `uv run ruff check . && uv run ruff format --check . && uv run mypy kb_core draft_service feedback_service`
 - Use `uv run --offline …` when the network is flaky (the lock is fully synced).
 - Draft service: `uv run python -m draft_service --help` (commands arrive phase by phase)
+- Operator page: `uv run python -m draft_service serve` → http://127.0.0.1:8000
 - Build phases: `docs/build-phases.md`
 
 ## How to work

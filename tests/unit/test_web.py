@@ -267,6 +267,7 @@ def test_serve_reports_a_missing_setting(clean_env: None, monkeypatch: pytest.Mo
     from kb_core.config import get_settings
 
     monkeypatch.setenv("DATABASE_URL", "postgresql://x")
+    monkeypatch.setattr(cli, "configure_logging", lambda level: None)  # keep the root logger
     get_settings.cache_clear()
     try:
         result = CliRunner().invoke(cli.app, ["serve"])
