@@ -99,18 +99,73 @@ def _with_names(client: FreshdeskClient, tickets: list[dict[str, Any]]) -> list[
     return filled
 
 
-def load_waiting(client: FreshdeskClient, since: datetime) -> list[TicketView]:
-    """The waiting tickets updated since `since`, newest first."""
+def automation_agent_ids(
+    entries: Iterable[str], agents: Iterable[Mapping[str, Any]]
+) -> tuple[frozenset[int], list[str]]:
+    """The agent IDs behind `FRESHDESK_AUTOMATION_AGENTS`, and the entries that match no agent.
+
+    An entry is a numeric agent ID or an agent's e-mail address (case ignored). An unknown
+    numeric ID is still used: an automation account may not be in the agent list.
+    """
+    by_email = {
+        _text((a.get("contact") or {}).get("email")).casefold(): int(a["id"])
+        for a in agents
+        if a.get("id")
+    }
+    ids: set[int] = set()
+    unknown = []
+    for entry in entries:
+        if entry.isdigit():
+            ids.add(int(entry))
+        elif entry.casefold() in by_email:
+            ids.add(by_email[entry.casefold()])
+        else:
+            unknown.append(entry)
+    return frozenset(ids), unknown
+
+
+def _is_candidate(ticket: Mapping[str, Any], check_replies: bool) -> bool:
+    """Open or Pending, and either unanswered or (with automation agents) worth a closer look."""
+    return ticket.get("status") in (OPEN, PENDING) and (check_replies or is_waiting(ticket))
+
+
+def _only_automated_replies(
+    client: FreshdeskClient, ticket: Mapping[str, Any], ignored: frozenset[int]
+) -> bool:
+    return not has_agent_reply(client.conversations(int(ticket["id"])), ignored)
+
+
+def load_waiting(
+    client: FreshdeskClient, since: datetime, ignored_agents: frozenset[int] = frozenset()
+) -> list[TicketView]:
+    """The waiting tickets updated since `since`, newest first.
+
+    Replies of `ignored_agents` (automation) do not count as an agent reply. Freshdesk's stats
+    cannot tell who replied, so with automation agents every Open / Pending ticket that has a
+    response time is checked through its conversations: one more call for each such ticket.
+    """
+    check = bool(ignored_agents)
     try:
-        waiting = [t for t in client.tickets_updated_since(since, _LIST_INCLUDE) if is_waiting(t)]
+        found = client.tickets_updated_since(since, _LIST_INCLUDE)
+        candidates = [t for t in found if _is_candidate(t, check)]
+        named = True
     except FreshdeskError as exc:
         if exc.status_code != 400:
             raise
         log.warning("ticket list refused the combined include; reading names one by one")
-        tickets = client.tickets_updated_since(since, "stats")
-        waiting = _with_names(client, [t for t in tickets if is_waiting(t)])
+        found = client.tickets_updated_since(since, "stats")
+        candidates = [t for t in found if _is_candidate(t, check)]
+        named = False
+    waiting = [
+        t for t in candidates if is_waiting(t) or _only_automated_replies(client, t, ignored_agents)
+    ]
+    if not named:
+        waiting = _with_names(client, waiting)
     views = sorted((to_view(t) for t in waiting), key=lambda v: v.created_at, reverse=True)
-    log.info("waiting tickets loaded", extra={"tickets": len(views)})
+    log.info(
+        "waiting tickets loaded",
+        extra={"tickets": len(views), "reply_checks": sum(not is_waiting(t) for t in candidates)},
+    )
     return views
 
 
@@ -119,9 +174,17 @@ def load_ticket(client: FreshdeskClient, ticket_id: int) -> TicketView:
     return to_view(client.ticket(ticket_id, _TICKET_INCLUDE))
 
 
-def has_agent_reply(conversations: Iterable[Conversation]) -> bool:
-    """A public message that did not come from the client: a human agent replied."""
-    return any(not c.get("private") and not c.get("incoming") for c in conversations)
+def has_agent_reply(
+    conversations: Iterable[Conversation], ignored_agents: frozenset[int] = frozenset()
+) -> bool:
+    """A public message that did not come from the client: a human agent replied.
+
+    A reply written by one of `ignored_agents` (automation) does not count.
+    """
+    return any(
+        not c.get("private") and not c.get("incoming") and c.get("user_id") not in ignored_agents
+        for c in conversations
+    )
 
 
 def has_ai_note(conversations: Iterable[Conversation]) -> bool:

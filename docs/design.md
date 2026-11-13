@@ -31,7 +31,8 @@ Phase 1 runs the steps above from a small web page instead of a scheduler
 (`python -m draft_service serve`, `127.0.0.1` only, no login):
 
 - **Load** every Open / Pending ticket with no human agent reply yet (Freshdesk's automated
-  acknowledgement does not count), updated in the last `DRAFT_LOOKBACK_DAYS` days.
+  acknowledgement does not count), updated in the last `DRAFT_LOOKBACK_DAYS` days. Replies by the
+  agents in `FRESHDESK_AUTOMATION_AGENTS` are automated and do not count either (decision 12).
 - **Filter** the list by company; **read** a ticket: title, description, client name, client
   company, ticket ID.
 - **Draft** (a click): steps 3 to 5 with one knowledge base, `WEKNORA_KB_ID`, for every ticket
@@ -61,7 +62,7 @@ No ticket text is stored unmasked.
 `POSTGRES_PASSWORD`, `DATABASE_URL`, `WEKNORA_BASE_URL`, `WEKNORA_API_KEY`, `FRESHDESK_DOMAIN`,
 `FRESHDESK_API_KEY`, `FRESHDESK_CALLS_PER_MINUTE`, `TZ`, `DAILY_SYNC_TIME`, `LOG_LEVEL`,
 `MASKING_CLIENT_PATTERNS_FILE`; Phase 1 adds `WEKNORA_KB_ID`, `WEKNORA_AGENT_ID`,
-`DRAFT_LOOKBACK_DAYS`, `UI_PORT`.
+`DRAFT_LOOKBACK_DAYS`, `UI_PORT`, `FRESHDESK_AUTOMATION_AGENTS`.
 
 ## 7. Open questions
 - Which WeKnora version and deployment (same VM, Docker)? API 1 and 2 are settled (decision 9);

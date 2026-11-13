@@ -37,6 +37,9 @@ class Settings(BaseSettings):
     freshdesk_domain: str | None = None
     freshdesk_api_key: SecretStr | None = None
     freshdesk_calls_per_minute: int = Field(default=30, ge=1)
+    # agents whose public replies are automated and do not count as an agent reply:
+    # e-mail addresses or numeric Freshdesk agent IDs, separated by commas
+    freshdesk_automation_agents: str = ""
     tz: str = "Asia/Colombo"
     daily_sync_time: time = time(2, 0)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
@@ -65,6 +68,12 @@ class Settings(BaseSettings):
         except Exception as exc:
             raise ValueError(f"unknown time zone: {value}") from exc
         return value
+
+    @property
+    def automation_agents(self) -> tuple[str, ...]:
+        """`FRESHDESK_AUTOMATION_AGENTS` as a list: trimmed, empty entries dropped."""
+        entries = (entry.strip() for entry in self.freshdesk_automation_agents.split(","))
+        return tuple(entry for entry in entries if entry)
 
     def require(self, field: str) -> str:
         value = getattr(self, field)

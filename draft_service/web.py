@@ -30,6 +30,7 @@ from draft_service.freshdesk import FreshdeskClient, FreshdeskError
 from draft_service.note import note_html, note_text
 from draft_service.tickets import (
     TicketView,
+    automation_agent_ids,
     has_agent_reply,
     has_ai_note,
     load_ticket,
@@ -56,6 +57,7 @@ class Services:
     masker: Callable[[], PiiMasker]  # built on first use (loading the language model is slow)
     lookback_days: int = 30
     tz: str = "Asia/Colombo"  # times on the page are shown in this zone
+    automation_agents: tuple[str, ...] = ()  # e-mails or IDs whose replies do not count
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
 
 
@@ -70,6 +72,8 @@ class Board:
     sent: dict[int, int] = field(default_factory=dict)  # ticket ID -> note ID
     messages: dict[int, str] = field(default_factory=dict)  # shown once on the ticket page
     agent_names: list[str] | None = None
+    ignored_agents: frozenset[int] = frozenset()  # automation agents, by ID
+    unknown_agents: list[str] = field(default_factory=list)  # entries that match no agent
     lock: threading.Lock = field(default_factory=threading.Lock)
     token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
 
@@ -125,7 +129,9 @@ def create_app(services: Services) -> FastAPI:
 
     def reload() -> None:
         since = services.now() - timedelta(days=services.lookback_days)
-        tickets = load_waiting(services.freshdesk, since)
+        if services.automation_agents:
+            agent_names()  # reads the agent list, which says who the automation agents are
+        tickets = load_waiting(services.freshdesk, since, board.ignored_agents)
         board.tickets = {t.id: t for t in tickets if t.id not in board.sent}
         board.loaded_at = services.now()
 
@@ -145,6 +151,13 @@ def create_app(services: Services) -> FastAPI:
             agents = services.freshdesk.agents()
             names = [str((a.get("contact") or {}).get("name") or "").strip() for a in agents]
             board.agent_names = [name for name in names if name]
+            board.ignored_agents, board.unknown_agents = automation_agent_ids(
+                services.automation_agents, agents
+            )
+            if board.unknown_agents:
+                log.warning(
+                    "automation agents not found", extra={"entries": len(board.unknown_agents)}
+                )
         return board.agent_names
 
     def taken(ticket_id: int, conversations: list[dict[str, object]]) -> str | None:
@@ -152,7 +165,7 @@ def create_app(services: Services) -> FastAPI:
         reason = None
         if has_ai_note(conversations):
             reason = ALREADY_NOTED
-        elif has_agent_reply(conversations):
+        elif has_agent_reply(conversations, board.ignored_agents):
             reason = ALREADY_ANSWERED
         if reason and board.tickets:
             board.tickets.pop(ticket_id, None)
@@ -181,6 +194,7 @@ def create_app(services: Services) -> FastAPI:
             "drafted": {i for i, r in board.results.items() if isinstance(r, Draft)},
             "sent": len(board.sent),
             "error": error,
+            "unknown_agents": board.unknown_agents,
             "token": board.token,
         }
         return _TEMPLATES.TemplateResponse(request, "index.html", context)

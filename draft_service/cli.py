@@ -23,6 +23,7 @@ def build_services(settings: Settings) -> Services:
         masker=lambda: get_masker(settings=settings),
         lookback_days=settings.draft_lookback_days,
         tz=settings.tz,
+        automation_agents=settings.automation_agents,
     )
 
 

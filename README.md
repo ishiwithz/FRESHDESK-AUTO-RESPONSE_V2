@@ -36,4 +36,6 @@ the validated draft; **Send as private note** posts it to the ticket as `Hi,` / 
 `AI Assistant`. Nothing is posted without that click.
 
 It needs `FRESHDESK_DOMAIN`, `FRESHDESK_API_KEY`, `WEKNORA_BASE_URL`, `WEKNORA_API_KEY` and
-`WEKNORA_KB_ID` and `WEKNORA_AGENT_ID` in `.env`.
+`WEKNORA_KB_ID` and `WEKNORA_AGENT_ID` in `.env`. If an automation replies under an agent account,
+list that agent in `FRESHDESK_AUTOMATION_AGENTS` (e-mail or agent ID, comma-separated) so its
+replies are not taken for a human reply.

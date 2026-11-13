@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from draft_service.tickets import (
+    automation_agent_ids,
     client_messages,
     has_agent_reply,
     has_ai_note,
@@ -117,3 +118,54 @@ def test_client_messages_are_public_incoming_only_in_time_order() -> None:
         {"private": False, "incoming": True, "body_text": "  ", "created_at": "2026-11-13"},
     ]
     assert client_messages(conversations) == ["first", "second"]
+
+
+AUTO = frozenset({77})
+
+
+def reply(user_id: int, text: str = "We received your request.") -> dict[str, object]:
+    return {"private": False, "incoming": False, "user_id": user_id, "body_text": text}
+
+
+def test_automation_agent_ids_by_email_and_by_id() -> None:
+    agents = FakeFreshdesk().agents
+    ids, unknown = automation_agent_ids(["auto@SUPPORT.example", "905", "nobody@x.example"], agents)
+    assert ids == {77, 905}  # an ID is used even when it is not in the agent list
+    assert unknown == ["nobody@x.example"]
+    assert automation_agent_ids([], agents) == (frozenset(), [])
+
+
+def test_reply_of_an_automation_agent_is_not_an_agent_reply() -> None:
+    assert has_agent_reply([reply(77)])  # nothing configured: any agent's reply counts
+    assert not has_agent_reply([reply(77)], AUTO)
+    assert has_agent_reply([reply(77), reply(1, "Please try again.")], AUTO)
+
+
+def test_load_waiting_keeps_tickets_answered_only_by_automation(clean_env: None) -> None:
+    fake = FakeFreshdesk(
+        [
+            ticket(1),  # no reply at all
+            ticket(2, responded=True),  # only the automation replied
+            ticket(3, responded=True),  # a human replied after the automation
+            ticket(4, responded=True, status=5),  # closed: never checked
+        ]
+    )
+    fake.conversations[2] = [reply(77)]
+    fake.conversations[3] = [reply(77), reply(1, "Please try again.")]
+
+    views = load_waiting(fake.client(), SINCE, AUTO)
+
+    assert sorted(v.id for v in views) == [1, 2]
+    checked = [r.url.path for r in fake.requests if r.url.path.endswith("/conversations")]
+    assert sorted(checked) == [
+        "/api/v2/tickets/2/conversations",
+        "/api/v2/tickets/3/conversations",
+    ]
+    assert fake.writes() == []
+
+
+def test_load_waiting_without_automation_agents_reads_no_conversations(clean_env: None) -> None:
+    fake = FakeFreshdesk([ticket(1), ticket(2, responded=True)])
+    fake.conversations[2] = [reply(77)]
+    assert [v.id for v in load_waiting(fake.client(), SINCE)] == [1]
+    assert [r.url.path for r in fake.requests] == ["/api/v2/tickets"]

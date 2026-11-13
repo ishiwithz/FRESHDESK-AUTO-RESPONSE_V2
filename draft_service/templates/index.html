@@ -8,6 +8,10 @@
 </div>
 
 {% if error %}<div class="msg bad">{{ error }}</div>{% endif %}
+{% if unknown_agents %}
+<div class="msg warn">FRESHDESK_AUTOMATION_AGENTS has entries that match no Freshdesk agent, so their
+  replies still count as agent replies: {{ unknown_agents|join(", ") }}</div>
+{% endif %}
 
 <div class="card">
   <div class="bar">

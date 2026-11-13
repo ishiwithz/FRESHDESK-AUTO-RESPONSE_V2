@@ -106,3 +106,11 @@ def test_require_returns_plain_secret(clean_env: None, monkeypatch: pytest.Monke
 def test_weknora_base_url_accepts_http(clean_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("WEKNORA_BASE_URL", "http://weknora.internal:8080")
     assert make().weknora_base_url == "http://weknora.internal:8080"
+
+
+def test_automation_agents_is_a_trimmed_list(
+    clean_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert make().automation_agents == ()
+    monkeypatch.setenv("FRESHDESK_AUTOMATION_AGENTS", " auto@support.example , 905,, ")
+    assert make().automation_agents == ("auto@support.example", "905")

@@ -48,7 +48,10 @@ class FakeFreshdesk:
     def __init__(self, tickets: list[dict[str, Any]] | None = None) -> None:
         self.tickets = {t["id"]: t for t in tickets or []}
         self.conversations: dict[int, list[dict[str, Any]]] = {}
-        self.agents = [{"id": 1, "contact": {"name": "Kasun Fernando"}}]
+        self.agents = [
+            {"id": 1, "contact": {"name": "Kasun Fernando", "email": "kasun@support.example"}},
+            {"id": 77, "contact": {"name": "Auto Responder", "email": "Auto@support.example"}},
+        ]
         self.requests: list[httpx.Request] = []
         self.notes: list[tuple[int, dict[str, Any]]] = []
         self.refuse_combined_include = False

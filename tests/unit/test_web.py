@@ -25,6 +25,7 @@ class Page:
         masker: PiiMasker,
         tickets: list[dict[str, Any]] | None = None,
         agent: FakeAgent | None = None,
+        automation_agents: tuple[str, ...] = (),
     ) -> None:
         default = [
             ticket(1, created_at="2026-11-10T04:00:00Z"),
@@ -41,6 +42,7 @@ class Page:
             agent=self.agent,
             masker=lambda: masker,
             lookback_days=30,
+            automation_agents=automation_agents,
             now=lambda: NOW,
         )
         self.app = create_app(services)
@@ -275,3 +277,38 @@ def test_serve_reports_a_missing_setting(clean_env: None, monkeypatch: pytest.Mo
         get_settings.cache_clear()
     assert result.exit_code == 1
     assert "FRESHDESK_DOMAIN is not set" in result.output
+
+
+AUTO_REPLY = {"private": False, "incoming": False, "user_id": 77, "body_text": "We got it."}
+
+
+def test_ticket_answered_only_by_an_automation_agent_is_listed_and_drafted(
+    masker: PiiMasker, clean_env: None
+) -> None:
+    page = Page(masker, automation_agents=("auto@support.example",))
+    page.freshdesk.conversations[4] = [AUTO_REPLY]  # ticket 4 has a response time
+
+    assert "Already answered" in page.http.get("/").text
+    drafted = page.post("/tickets/4/draft")
+    assert "Send as private note" in drafted.text
+    assert "We got it" not in page.agent.queries[0]  # the automated reply is not sent to WeKnora
+    assert "Sent as private note" in page.post("/tickets/4/send").text
+
+
+def test_human_reply_after_the_automated_one_stops_the_draft(
+    masker: PiiMasker, clean_env: None
+) -> None:
+    page = Page(masker, automation_agents=("77",))
+    page.freshdesk.conversations[4] = [AUTO_REPLY]
+    page.http.get("/")
+    page.freshdesk.conversations[4].append({**AUTO_REPLY, "user_id": 1, "body_text": "Fixed."})
+
+    assert "An agent has already replied" in page.post("/tickets/4/draft").text
+    assert page.agent.queries == []
+
+
+def test_unknown_automation_agent_is_shown_on_the_page(masker: PiiMasker, clean_env: None) -> None:
+    page = Page(masker, automation_agents=("typo@support.example",))
+    text = page.http.get("/").text
+    assert "match no Freshdesk agent" in text and "typo@support.example" in text
+    assert "Already answered" not in text
