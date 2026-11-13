@@ -31,7 +31,7 @@ class Settings(BaseSettings):
     weknora_base_url: str | None = None
     weknora_api_key: SecretStr | None = None
     weknora_kb_id: str | None = None  # phase 1: one knowledge base for every ticket
-    weknora_agent_id: str | None = None  # the reply agent; unset = WeKnora's default agent
+    weknora_agent_id: str | None = None  # the reply agent every draft is asked from
     draft_lookback_days: int = Field(default=30, ge=1)
     ui_port: int = Field(default=8000, ge=1, le=65535)
     freshdesk_domain: str | None = None

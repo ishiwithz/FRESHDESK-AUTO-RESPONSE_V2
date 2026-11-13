@@ -56,13 +56,16 @@ def known_values(ticket: TicketView, agent_names: Iterable[str]) -> KnownValues:
 def masked_query(
     session: MaskSession, ticket: TicketView, conversations: Iterable[Conversation]
 ) -> MaskedText:
-    """Subject, description and the client's public follow-ups, masked with one numbering."""
-    parts = [
-        session.mask(f"Subject: {ticket.subject}"),
-        session.mask(f"Description:\n{ticket.description}"),
-    ]
-    parts += [session.mask(f"Client follow-up:\n{m}") for m in client_messages(conversations)]
-    return join_masked("\n\n", parts)
+    """The query as WeKnora's agent expects it (decision 11), masked with one numbering:
+
+    `Subject:<title>.Description:<description>`, then `.Client follow-up:<message>` for each
+    public message the client sent afterwards.
+    """
+    texts = [f"Subject:{ticket.subject}", f"Description:{ticket.description}"]
+    texts += [f"Client follow-up:{m}" for m in client_messages(conversations)]
+    # "." joins the parts, so a part's own closing full stop is dropped (the last keeps its own)
+    texts = [*(t.strip().rstrip(".") for t in texts[:-1]), texts[-1].strip()]
+    return join_masked(".", [session.mask(text) for text in texts])
 
 
 def _kinds(leaks: Sequence[Leak]) -> str:

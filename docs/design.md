@@ -42,7 +42,9 @@ Phase 1 runs the steps above from a small web page instead of a scheduler
 - Tickets and drafts are held in memory only; the note ID goes to the log (no database yet).
 
 WeKnora calls: `POST /api/v1/sessions`, `POST /api/v1/agent-chat/{session_id}` (SSE),
-`DELETE /api/v1/sessions/{id}`, header `X-API-Key`.
+`DELETE /api/v1/sessions/{id}`, header `X-API-Key`. The agent call's body is
+`{"query": "Subject:<title>.Description:<description>", "agent_id": "…", "knowledge_base_ids": ["…"]}`
+(decision 11); the query is the masked ticket.
 
 ## 4. Feedback service (daily)
 1. Find closed tickets that have our AI note.

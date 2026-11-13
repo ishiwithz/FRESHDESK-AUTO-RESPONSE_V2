@@ -88,7 +88,7 @@ class WeKnoraClient:
     def __init__(self, settings: Settings, transport: httpx.BaseTransport | None = None) -> None:
         base = settings.require("weknora_base_url").rstrip("/")
         self._kb_id = settings.require("weknora_kb_id")
-        self._agent_id = settings.weknora_agent_id
+        self._agent_id = settings.require("weknora_agent_id")
         self._http = httpx.Client(
             base_url=f"{base}/api/v1",
             headers={"X-API-Key": settings.require("weknora_api_key")},
@@ -114,16 +114,11 @@ class WeKnoraClient:
         """API 2: the reply agent's answer to the masked ticket. Not retried (one call a draft)."""
         if not isinstance(query, MaskedText):
             raise TypeError("agent_reply takes MaskedText only")
-        body: dict[str, Any] = {
+        body: dict[str, Any] = {  # the owner's request structure (decision 11): these three only
             "query": query.text,
+            "agent_id": self._agent_id,
             "knowledge_base_ids": [self._kb_id],
-            "agent_enabled": True,
-            "web_search_enabled": False,
-            "disable_title": True,
-            "channel": "api",
         }
-        if self._agent_id:
-            body["agent_id"] = self._agent_id
         path = f"/agent-chat/{session_id}"
         try:
             with self._http.stream("POST", path, json=body) as response:

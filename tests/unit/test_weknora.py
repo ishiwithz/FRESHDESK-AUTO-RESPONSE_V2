@@ -104,24 +104,16 @@ def test_agent_reply_sends_the_masked_query_and_joins_the_answer(clean_env: None
     assert (request.method, request.url.path) == ("POST", "/api/v1/agent-chat/s-9")
     assert json.loads(request.content) == {
         "query": "<PERSON_1> cannot apply leave",
-        "knowledge_base_ids": ["kb-1"],
-        "agent_enabled": True,
-        "web_search_enabled": False,
-        "disable_title": True,
-        "channel": "api",
         "agent_id": "agent-1",
+        "knowledge_base_ids": ["kb-1"],
     }
 
 
-def test_agent_reply_without_an_agent_id_leaves_it_out(clean_env: None) -> None:
-    seen: list[httpx.Request] = []
+def test_missing_agent_id_is_reported(clean_env: None) -> None:
+    from kb_core.config import MissingSettingError
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(request)
-        return httpx.Response(200, text=sse({"response_type": "complete"}))
-
-    client(handler, agent_id=None).agent_reply("s", issue_masked_text("q"))
-    assert "agent_id" not in json.loads(seen[0].content)
+    with pytest.raises(MissingSettingError, match="WEKNORA_AGENT_ID"):
+        client(lambda r: httpx.Response(200), agent_id=None)
 
 
 def test_agent_reply_refuses_plain_text(clean_env: None) -> None:

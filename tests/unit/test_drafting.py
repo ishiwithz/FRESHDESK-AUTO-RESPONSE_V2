@@ -53,8 +53,9 @@ def test_nothing_personal_reaches_weknora_and_the_draft_gets_the_names_back(
     for value in PLANTED:
         assert value.casefold() not in sent.casefold()
     assert "escalate" not in sent  # the private note is never sent (hard rule 3)
-    assert sent.startswith("Subject: Cannot apply annual leave\n\nDescription:\n")
-    assert "Client follow-up:\nAny update?" in sent
+    assert sent.startswith("Subject:Cannot apply annual leave.Description:<PERSON_1> cannot apply")
+    assert ".Client follow-up:Any update? Mail me at <EMAIL_1>" in sent
+    assert ".." not in sent
     assert isinstance(result, Draft)
     assert result.text == "Nimal Perera can apply it from Leave Entry."
     assert result.warnings == ()
