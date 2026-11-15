@@ -191,3 +191,33 @@ def test_missing_kb_id_is_reported(clean_env: None) -> None:
     )
     with pytest.raises(MissingSettingError, match="WEKNORA_KB_ID"):
         WeKnoraClient(incomplete)
+
+
+def test_read_answer_prefers_the_final_content_of_complete() -> None:
+    lines = sse(
+        {"response_type": "thinking", "content": "Please open Leave"},
+        {"response_type": "answer", "content": "Please open", "done": True, "data": {}},
+        {"response_type": "complete", "data": {"final_content": "Please open Leave Entry. "}},
+    )
+    assert read_answer(lines.splitlines()) == "Please open Leave Entry."
+
+
+def test_read_answer_without_final_content_joins_the_chunks() -> None:
+    lines = sse(
+        {"response_type": "answer", "content": "Please open "},
+        {"response_type": "answer", "content": "Leave Entry.", "done": True},
+        {"response_type": "complete", "data": {"final_content": ""}},
+    )
+    assert read_answer(lines.splitlines()) == "Please open Leave Entry."
+
+
+def test_read_answer_truncated_by_weknora_is_a_failure() -> None:
+    from draft_service.weknora import ReplyTruncatedError
+
+    lines = sse(
+        {"response_type": "answer", "content": "## Documented procedure for"},
+        {"response_type": "answer", "content": "", "done": True, "data": {"truncated": True}},
+        {"response_type": "complete", "data": {"final_content": "## Documented procedure for"}},
+    )
+    with pytest.raises(ReplyTruncatedError, match="output limit"):
+        read_answer(lines.splitlines())

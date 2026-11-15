@@ -33,6 +33,10 @@ class WeKnoraError(RuntimeError):
         self.status_code = status_code
 
 
+class ReplyTruncatedError(WeKnoraError):
+    """WeKnora marked the agent's answer as truncated; the text is not usable as a draft."""
+
+
 class _RetryableError(WeKnoraError):
     pass
 
@@ -62,26 +66,39 @@ def _events(lines: Iterable[str]) -> Iterable[dict[str, Any]]:
 
 
 def read_answer(lines: Iterable[str]) -> str:
-    """The agent's answer from its SSE stream: the `answer` chunks joined, up to `complete`.
+    """The agent's answer from its SSE stream.
 
-    Thinking, tool calls and references are ignored. An `error` event, or a stream that ends
-    without `complete` or a final `done` answer chunk, is a failure: a cut-off reply is not a draft.
+    The answer is `complete`'s `data.final_content` when WeKnora sends it (the whole reply in one
+    piece), otherwise the `answer` chunks joined. Thinking, tool calls and references are
+    ignored. A cut-off reply is not a draft, so these are failures: an `error` event; a stream
+    that ends without `complete` or a final `done` answer chunk; and an answer WeKnora marks
+    `truncated` (its model reached the output limit; seen in the live check of 2026-11-15).
     """
     parts: list[str] = []
-    finished = False
+    final = ""
+    finished = truncated = False
     for event in _events(lines):
         kind = event.get("response_type")
+        data = event.get("data")
+        data = data if isinstance(data, dict) else {}
         if kind == _ERROR:
             raise WeKnoraError("WeKnora agent reported an error")
         if kind == _ANSWER:
             parts.append(str(event.get("content") or ""))
             finished = finished or bool(event.get("done"))
+            truncated = truncated or bool(data.get("truncated"))
         elif kind == _COMPLETE:
+            final = str(data.get("final_content") or "")
             finished = True
             break
     if not finished:
         raise WeKnoraError("WeKnora agent stream ended before the reply was complete")
-    return "".join(parts).strip()
+    if truncated:
+        raise ReplyTruncatedError(
+            "WeKnora cut the reply short: its model reached the output limit. Raise the agent's "
+            "maximum output tokens in WeKnora, then draft again."
+        )
+    return (final or "".join(parts)).strip()
 
 
 class WeKnoraClient:
