@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from draft_service.weknora import WeKnoraError
+from draft_service.weknora import AgentReply, WeKnoraError
 from kb_core.masking import MaskedText
 
 
@@ -16,17 +16,19 @@ class FakeAgent:
         self.deleted: list[str] = []
         self.fail_reply = False
         self.fail_delete = False
+        self.truncated = False
 
     def create_session(self, ticket_id: int) -> str:
         self.created.append(ticket_id)
         return f"session-{ticket_id}-{len(self.created)}"
 
-    def agent_reply(self, session_id: str, query: MaskedText) -> str:
+    def agent_reply(self, session_id: str, query: MaskedText) -> AgentReply:
         assert isinstance(query, MaskedText)
         self.queries.append(query.text)
         if self.fail_reply:
             raise WeKnoraError("WeKnora POST /agent-chat failed with status 500", 500)
-        return self._reply(query.text) if callable(self._reply) else self._reply
+        text = self._reply(query.text) if callable(self._reply) else self._reply
+        return AgentReply(text, self.truncated)
 
     def delete_session(self, session_id: str) -> None:
         if self.fail_delete:

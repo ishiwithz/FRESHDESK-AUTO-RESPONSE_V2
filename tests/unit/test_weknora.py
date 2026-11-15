@@ -6,7 +6,7 @@ from collections.abc import Callable
 import httpx
 import pytest
 
-from draft_service.weknora import WeKnoraClient, WeKnoraError, read_answer
+from draft_service.weknora import AgentReply, WeKnoraClient, WeKnoraError, read_answer
 from kb_core.config import Settings
 from kb_core.masking import issue_masked_text
 
@@ -100,7 +100,7 @@ def test_agent_reply_sends_the_masked_query_and_joins_the_answer(clean_env: None
 
     reply = client(handler).agent_reply("s-9", issue_masked_text("<PERSON_1> cannot apply leave"))
 
-    assert reply == "Please open Leave Entry."
+    assert reply == AgentReply("Please open Leave Entry.")
     request = seen[0]
     assert (request.method, request.url.path) == ("POST", "/api/v1/agent-chat/s-9")
     assert request.headers["Content-Type"] == "application/json"
@@ -157,7 +157,7 @@ def test_read_answer_cut_off_stream() -> None:
 def test_read_answer_skips_lines_that_are_not_events() -> None:
     lines = ["event: message", ": ping", "data: not json", "data: [DONE]", "data: [1]"]
     lines += sse({"response_type": "answer", "content": " ok ", "done": True}).splitlines()
-    assert read_answer(lines) == "ok"
+    assert read_answer(lines).text == "ok"
 
 
 def test_delete_session(clean_env: None) -> None:
@@ -199,7 +199,7 @@ def test_read_answer_prefers_the_final_content_of_complete() -> None:
         {"response_type": "answer", "content": "Please open", "done": True, "data": {}},
         {"response_type": "complete", "data": {"final_content": "Please open Leave Entry. "}},
     )
-    assert read_answer(lines.splitlines()) == "Please open Leave Entry."
+    assert read_answer(lines.splitlines()).text == "Please open Leave Entry."
 
 
 def test_read_answer_without_final_content_joins_the_chunks() -> None:
@@ -208,16 +208,18 @@ def test_read_answer_without_final_content_joins_the_chunks() -> None:
         {"response_type": "answer", "content": "Leave Entry.", "done": True},
         {"response_type": "complete", "data": {"final_content": ""}},
     )
-    assert read_answer(lines.splitlines()) == "Please open Leave Entry."
+    assert read_answer(lines.splitlines()).text == "Please open Leave Entry."
 
 
-def test_read_answer_truncated_by_weknora_is_a_failure() -> None:
-    from draft_service.weknora import ReplyTruncatedError
-
+def test_read_answer_truncated_reply_is_returned_and_flagged() -> None:
     lines = sse(
-        {"response_type": "answer", "content": "## Documented procedure for"},
-        {"response_type": "answer", "content": "", "done": True, "data": {"truncated": True}},
-        {"response_type": "complete", "data": {"final_content": "## Documented procedure for"}},
+        {"response_type": "thinking", "content": "long thinking that used the output budget"},
+        {
+            "response_type": "answer",
+            "content": "Sorry, this answer was cut short.",
+            "done": True,
+            "data": {"truncated": True},
+        },
+        {"response_type": "complete", "data": {"final_content": "To add a pay item, open"}},
     )
-    with pytest.raises(ReplyTruncatedError, match="output limit"):
-        read_answer(lines.splitlines())
+    assert read_answer(lines.splitlines()) == AgentReply("To add a pay item, open", truncated=True)

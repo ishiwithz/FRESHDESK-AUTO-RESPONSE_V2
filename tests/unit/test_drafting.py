@@ -118,3 +118,11 @@ def test_log_lines_hold_no_ticket_text(masker: PiiMasker, caplog: pytest.LogCapt
     logged = " ".join(f"{r.getMessage()} {r.__dict__}" for r in caplog.records)
     for value in PLANTED:
         assert value not in logged
+
+
+def test_truncated_reply_is_a_draft_with_a_warning(masker: PiiMasker) -> None:
+    agent = FakeAgent("Open Leave Entry and")
+    agent.truncated = True
+    result = draft_reply(view(), [], AGENTS, agent, masker)
+    assert isinstance(result, Draft) and result.text == "Open Leave Entry and"
+    assert len(result.warnings) == 1 and "cut short" in result.warnings[0]

@@ -14,7 +14,7 @@ from typing import Protocol
 
 from draft_service.note import message_body
 from draft_service.tickets import Conversation, TicketView, client_messages
-from draft_service.weknora import WeKnoraError
+from draft_service.weknora import AgentReply, WeKnoraError
 from kb_core.masking import Leak, MaskedText, MaskSession, PiiMasker, join_masked
 from kb_core.masking.known import KnownValues
 
@@ -23,7 +23,7 @@ log = logging.getLogger(__name__)
 
 class ReplyAgent(Protocol):
     def create_session(self, ticket_id: int) -> str: ...
-    def agent_reply(self, session_id: str, query: MaskedText) -> str: ...
+    def agent_reply(self, session_id: str, query: MaskedText) -> AgentReply: ...
     def delete_session(self, session_id: str) -> None: ...
 
 
@@ -73,7 +73,7 @@ def _kinds(leaks: Sequence[Leak]) -> str:
     return ", ".join(f"{kind} x{n}" for kind, n in sorted(counts.items()))
 
 
-def _ask(agent: ReplyAgent, ticket_id: int, query: MaskedText) -> tuple[str, bool]:
+def _ask(agent: ReplyAgent, ticket_id: int, query: MaskedText) -> tuple[AgentReply, bool]:
     """The agent's reply, and whether its session was deleted afterwards."""
     session_id = agent.create_session(ticket_id)
     try:
@@ -105,13 +105,15 @@ def draft_reply(
     """Draft a reply for one ticket. Raises `WeKnoraError` when WeKnora cannot be reached."""
     session = masker.session(known_values(ticket, agent_names), ticket.company_id)
     reply, deleted = _ask(agent, ticket.id, masked_query(session, ticket, conversations))
-    result = _validated(session, reply, deleted)
+    result = _validated(session, reply.text, deleted, reply.truncated)
     outcome = "blocked" if isinstance(result, Blocked) else "drafted"
     log.info("draft finished", extra={"ticket_id": ticket.id, "outcome": outcome})
     return result
 
 
-def _validated(session: MaskSession, reply: str, session_deleted: bool) -> Draft | Blocked:
+def _validated(
+    session: MaskSession, reply: str, session_deleted: bool, truncated: bool = False
+) -> Draft | Blocked:
     if not message_body(reply):
         return Blocked("WeKnora returned an empty reply.")
     if session.stray_placeholders(reply):
@@ -121,6 +123,11 @@ def _validated(session: MaskSession, reply: str, session_deleted: bool) -> Draft
     if certain:
         return Blocked(f"The reply holds personal data from the ticket ({_kinds(certain)}).")
     warnings = []
+    if truncated:
+        warnings.append(
+            "WeKnora marked this reply as cut short (its model reached the output limit). "
+            "Read the end before sending, or raise the agent's output limit in WeKnora."
+        )
     possible = [leak for leak in leaks if leak not in certain]
     if possible:
         warnings.append(f"Check for example values that look personal ({_kinds(possible)}).")

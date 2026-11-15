@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable
+from dataclasses import dataclass
 from typing import Any
 
 import httpx
@@ -33,8 +34,12 @@ class WeKnoraError(RuntimeError):
         self.status_code = status_code
 
 
-class ReplyTruncatedError(WeKnoraError):
-    """WeKnora marked the agent's answer as truncated; the text is not usable as a draft."""
+@dataclass(frozen=True)
+class AgentReply:
+    """The agent's reply. `truncated`: WeKnora marked its answer as cut short (output limit)."""
+
+    text: str
+    truncated: bool = False
 
 
 class _RetryableError(WeKnoraError):
@@ -65,14 +70,14 @@ def _events(lines: Iterable[str]) -> Iterable[dict[str, Any]]:
             yield event
 
 
-def read_answer(lines: Iterable[str]) -> str:
-    """The agent's answer from its SSE stream.
+def read_answer(lines: Iterable[str]) -> AgentReply:
+    """The agent's reply from its SSE stream: the `complete` event decides (decision 15).
 
-    The answer is `complete`'s `data.final_content` when WeKnora sends it (the whole reply in one
-    piece), otherwise the `answer` chunks joined. Thinking, tool calls and references are
-    ignored. A cut-off reply is not a draft, so these are failures: an `error` event; a stream
-    that ends without `complete` or a final `done` answer chunk; and an answer WeKnora marks
-    `truncated` (its model reached the output limit; seen in the live check of 2026-11-15).
+    The reply is `complete`'s `data.final_content`, the whole reply in one piece. Only when
+    WeKnora sends none are the `answer` chunks joined instead. Thinking, tool calls and
+    references are ignored. An `error` event, or a stream that ends without `complete` or a final
+    `done` answer chunk, is a failure. An answer WeKnora marks `truncated` (its model reached the
+    output limit) is still returned, flagged, so the page can warn about it.
     """
     parts: list[str] = []
     final = ""
@@ -93,12 +98,7 @@ def read_answer(lines: Iterable[str]) -> str:
             break
     if not finished:
         raise WeKnoraError("WeKnora agent stream ended before the reply was complete")
-    if truncated:
-        raise ReplyTruncatedError(
-            "WeKnora cut the reply short: its model reached the output limit. Raise the agent's "
-            "maximum output tokens in WeKnora, then draft again."
-        )
-    return (final or "".join(parts)).strip()
+    return AgentReply((final or "".join(parts)).strip(), truncated)
 
 
 class WeKnoraClient:
@@ -131,7 +131,7 @@ class WeKnoraClient:
             raise WeKnoraError("WeKnora did not return a session ID")
         return str(session_id)
 
-    def agent_reply(self, session_id: str, query: MaskedText) -> str:
+    def agent_reply(self, session_id: str, query: MaskedText) -> AgentReply:
         """API 2: the reply agent's answer to the masked ticket. Not retried (one call a draft)."""
         if not isinstance(query, MaskedText):
             raise TypeError("agent_reply takes MaskedText only")
