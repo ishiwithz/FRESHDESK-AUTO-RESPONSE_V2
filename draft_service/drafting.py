@@ -7,6 +7,7 @@ deleted whatever happens, and the real values go back only into a reply that pas
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -33,6 +34,10 @@ class Draft:
 
     text: str
     warnings: tuple[str, ...] = ()
+    kind: str = (
+        ""  # the agent's own labels for its answer ("incident", "check"), when it gives them
+    )
+    confidence: str = ""
 
 
 @dataclass(frozen=True)
@@ -66,6 +71,59 @@ def masked_query(
     # "." joins the parts, so a part's own closing full stop is dropped (the last keeps its own)
     texts = [*(t.strip().rstrip(".") for t in texts[:-1]), texts[-1].strip()]
     return join_masked(".", [session.mask(text) for text in texts])
+
+
+@dataclass(frozen=True)
+class Answer:
+    """The agent's answer taken apart: the reply text and its `kind` / `confidence` labels."""
+
+    reply: str
+    kind: str = ""
+    confidence: str = ""
+    structured: bool = False
+
+
+_REPLY_FIELD = re.compile(r"^[ \t]*reply[ \t]*:[ \t]*", re.IGNORECASE | re.MULTILINE)
+_LABEL_LINE = re.compile(r"[ \t]*(kind|confidence)[ \t]*:[ \t]*([\w-]{1,30})[ \t]*", re.IGNORECASE)
+# WeKnora's own notice when the model spent its whole output budget before writing anything.
+_NO_TEXT_NOTICE = re.compile(r"output limit before any text was produced", re.IGNORECASE)
+_ATTEMPTS = 2
+NO_REPLY = (
+    "its model reached the output limit before writing a reply. Raise the agent's "
+    "max_completion_tokens in WeKnora (or reduce its thinking), then generate again."
+)
+
+
+def parse_answer(text: str) -> Answer:
+    """The reply agent answers as `kind: ...` / `confidence: ...` / `reply: ...` (decision 16).
+
+    Only the text after `reply:` is the reply. The lines above it must be nothing but those two
+    labels, or the text is taken whole (an agent without this format, or a "Reply:" line that is
+    part of the message).
+    """
+    field = _REPLY_FIELD.search(text)
+    if field is None:
+        return Answer(text.strip())
+    labels = {}
+    for line in text[: field.start()].splitlines():
+        if not line.strip():
+            continue
+        label = _LABEL_LINE.fullmatch(line)
+        if label is None:
+            return Answer(text.strip())
+        labels[label.group(1).lower()] = label.group(2)
+    return Answer(
+        text[field.end() :].strip(), labels.get("kind", ""), labels.get("confidence", ""), True
+    )
+
+
+def _no_reply(reply: AgentReply, answer: Answer) -> bool:
+    """Cut short before any reply text: WeKnora's notice, or labels with nothing after `reply:`."""
+    if not reply.truncated:
+        return False
+    if answer.structured:
+        return not answer.reply
+    return _NO_TEXT_NOTICE.search(reply.text) is not None
 
 
 def _kinds(leaks: Sequence[Leak]) -> str:
@@ -104,8 +162,20 @@ def draft_reply(
 ) -> Draft | Blocked:
     """Draft a reply for one ticket. Raises `WeKnoraError` when WeKnora cannot be reached."""
     session = masker.session(known_values(ticket, agent_names), ticket.company_id)
-    reply, deleted = _ask(agent, ticket.id, masked_query(session, ticket, conversations))
-    result = _validated(session, reply.text, deleted, reply.truncated)
+    query = masked_query(session, ticket, conversations)
+    all_deleted = True
+    for attempt in range(1, _ATTEMPTS + 1):  # each attempt has its own session, deleted after use
+        reply, deleted = _ask(agent, ticket.id, query)
+        all_deleted = all_deleted and deleted
+        answer = parse_answer(reply.text)
+        if not _no_reply(reply, answer):
+            break
+        log.warning("no reply text", extra={"ticket_id": ticket.id, "attempt": attempt})
+    else:
+        raise WeKnoraError(NO_REPLY)
+    result = _validated(session, answer.reply, all_deleted, reply.truncated)
+    if isinstance(result, Draft):
+        result = Draft(result.text, result.warnings, answer.kind, answer.confidence)
     outcome = "blocked" if isinstance(result, Blocked) else "drafted"
     log.info("draft finished", extra={"ticket_id": ticket.id, "outcome": outcome})
     return result

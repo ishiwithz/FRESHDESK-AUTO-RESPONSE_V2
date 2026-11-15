@@ -5,9 +5,16 @@ import re
 
 import pytest
 
-from draft_service.drafting import Blocked, Draft, draft_reply, known_values
+from draft_service.drafting import (
+    Answer,
+    Blocked,
+    Draft,
+    draft_reply,
+    known_values,
+    parse_answer,
+)
 from draft_service.tickets import TicketView, to_view
-from draft_service.weknora import WeKnoraError
+from draft_service.weknora import AgentReply, WeKnoraError
 from kb_core.masking.masker import PiiMasker
 from tests.support.fake_freshdesk import ticket
 from tests.support.fake_weknora import FakeAgent
@@ -126,3 +133,76 @@ def test_truncated_reply_is_a_draft_with_a_warning(masker: PiiMasker) -> None:
     result = draft_reply(view(), [], AGENTS, agent, masker)
     assert isinstance(result, Draft) and result.text == "Open Leave Entry and"
     assert len(result.warnings) == 1 and "cut short" in result.warnings[0]
+
+
+STRUCTURED = "kind: incident\nconfidence: check\nreply: Please open **Leave Entry**.\n\nThen save."
+
+
+def test_parse_answer_takes_the_reply_field_and_the_labels() -> None:
+    answer = parse_answer(STRUCTURED)
+    assert answer.reply == "Please open **Leave Entry**.\n\nThen save."
+    assert (answer.kind, answer.confidence, answer.structured) == ("incident", "check", True)
+
+
+def test_parse_answer_is_lenient_about_case_blank_lines_and_spaces() -> None:
+    answer = parse_answer("\nKind : how-to\n\n Confidence:  high \nReply:Open the form.")
+    assert (answer.reply, answer.kind, answer.confidence) == ("Open the form.", "how-to", "high")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Please open Leave Entry.",  # an agent without the format
+        "Open the form.\nReply: to the client once it is saved.",  # "Reply:" inside the message
+        "note: something else\nreply: Open the form.",  # an unknown line above reply
+    ],
+)
+def test_parse_answer_takes_other_text_whole(text: str) -> None:
+    assert parse_answer(text) == Answer(text)
+
+
+def test_only_the_reply_field_becomes_the_draft(masker: PiiMasker) -> None:
+    result = draft_reply(view(), [], AGENTS, FakeAgent(STRUCTURED), masker)
+    assert isinstance(result, Draft)
+    assert result.text == "Please open **Leave Entry**.\n\nThen save."
+    assert (result.kind, result.confidence) == ("incident", "check")
+
+
+NOTICE = AgentReply(
+    "Sorry, this answer hit the model's per-response output limit before any text was produced. "
+    "Try narrowing the question, or raise max_completion_tokens.",
+    truncated=True,
+)
+
+
+def test_weknora_limit_notice_is_retried_once_in_a_new_session(masker: PiiMasker) -> None:
+    agent = FakeAgent([NOTICE, AgentReply(STRUCTURED)])
+    result = draft_reply(view(), [], AGENTS, agent, masker)
+    assert isinstance(result, Draft) and result.text.startswith("Please open")
+    assert result.warnings == ()
+    assert agent.created == [10231, 10231]
+    assert agent.deleted == ["session-10231-1", "session-10231-2"]
+    assert agent.queries[0] == agent.queries[1]
+
+
+def test_weknora_limit_notice_twice_is_an_error_not_a_draft(masker: PiiMasker) -> None:
+    agent = FakeAgent([NOTICE, NOTICE])
+    with pytest.raises(WeKnoraError, match="output limit before writing a reply"):
+        draft_reply(view(), [], AGENTS, agent, masker)
+    assert len(agent.queries) == 2 and len(agent.deleted) == 2
+
+
+def test_labels_with_nothing_after_reply_count_as_no_reply(masker: PiiMasker) -> None:
+    cut = AgentReply("kind: incident\nconfidence: check\nreply:", truncated=True)
+    agent = FakeAgent([cut, cut])
+    with pytest.raises(WeKnoraError):
+        draft_reply(view(), [], AGENTS, agent, masker)
+
+
+def test_reply_cut_short_after_some_text_is_a_draft_with_a_warning(masker: PiiMasker) -> None:
+    agent = FakeAgent(
+        [AgentReply("kind: how-to\nconfidence: high\nreply: Open the", truncated=True)]
+    )
+    result = draft_reply(view(), [], AGENTS, agent, masker)
+    assert isinstance(result, Draft) and result.text == "Open the"
+    assert len(agent.queries) == 1 and "cut short" in result.warnings[0]

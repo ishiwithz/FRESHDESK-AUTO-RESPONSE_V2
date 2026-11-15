@@ -320,3 +320,16 @@ def test_list_and_details_never_call_weknora(page: Page) -> None:
     page.http.get("/tickets/2")
     assert page.agent.created == [] and page.agent.queries == []  # only Generate calls WeKnora
     assert page.freshdesk.writes() == []
+
+
+def test_kind_and_confidence_are_shown_but_not_posted(masker: PiiMasker, clean_env: None) -> None:
+    agent = FakeAgent("kind: incident\nconfidence: check\nreply: Please open Leave Entry.")
+    page = Page(masker, agent=agent)
+    page.http.get("/")
+
+    drafted = page.post("/tickets/1/draft").text
+    assert "Kind: <strong>incident</strong>" in drafted
+    assert "Confidence: <strong>check</strong>" in drafted
+    page.post("/tickets/1/send")
+    body = page.freshdesk.notes[0][1]["body"]
+    assert body == "<p>Hi,</p><p>Please open Leave Entry.</p><p>AI Assistant</p>"

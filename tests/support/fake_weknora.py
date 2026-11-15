@@ -9,8 +9,10 @@ from kb_core.masking import MaskedText
 
 
 class FakeAgent:
-    def __init__(self, reply: str | Callable[[str], str] = "Please open Leave Entry.") -> None:
-        self._reply = reply
+    def __init__(
+        self, reply: str | Callable[[str], str] | list[AgentReply] = "Please open Leave Entry."
+    ) -> None:
+        self._reply = reply  # a list is a script: one AgentReply for each call, in order
         self.queries: list[str] = []
         self.created: list[int] = []
         self.deleted: list[str] = []
@@ -27,6 +29,8 @@ class FakeAgent:
         self.queries.append(query.text)
         if self.fail_reply:
             raise WeKnoraError("WeKnora POST /agent-chat failed with status 500", 500)
+        if isinstance(self._reply, list):
+            return self._reply[len(self.queries) - 1]
         text = self._reply(query.text) if callable(self._reply) else self._reply
         return AgentReply(text, self.truncated)
 

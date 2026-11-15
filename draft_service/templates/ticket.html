@@ -29,6 +29,14 @@
     {% for warning in draft.warnings %}
     <div class="msg warn" style="margin:0 0 12px">{{ warning }}</div>
     {% endfor %}
+    {% if draft.kind or draft.confidence %}
+    <div class="muted" style="margin-bottom:10px">
+      {% if draft.kind %}Kind: <strong>{{ draft.kind }}</strong>{% endif %}
+      {% if draft.kind and draft.confidence %} &middot; {% endif %}
+      {% if draft.confidence %}Confidence: <strong>{{ draft.confidence }}</strong>{% endif %}
+      <span>(from the AI; not part of the note)</span>
+    </div>
+    {% endif %}
     <div class="note"><pre>{{ note }}</pre></div>
   {% elif not blocked %}
   <div class="muted">No reply yet. Generate sends the masked ticket details to WeKnora and shows its reply here.
