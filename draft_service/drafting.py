@@ -6,8 +6,10 @@ deleted whatever happens, and the real values go back only into a reply that pas
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import textwrap
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
@@ -85,6 +87,11 @@ class Answer:
 
 _REPLY_FIELD = re.compile(r"^[ \t]*reply[ \t]*:[ \t]*", re.IGNORECASE | re.MULTILINE)
 _LABEL_LINE = re.compile(r"[ \t]*(kind|confidence)[ \t]*:[ \t]*([\w-]{1,30})[ \t]*", re.IGNORECASE)
+_LABEL_VALUE = re.compile(r"[\w-]{1,30}")
+_FENCE = re.compile(r"^```[a-zA-Z]*[ \t]*\n|\n```[ \t]*$")  # a ```json / ```yaml fence around it
+_BLOCK_MARK = re.compile(r"[|>][+-]?[ \t]*\n")
+_JSON_LABEL = re.compile(r'"(kind|confidence)"\s*:\s*"([\w-]{1,30})"', re.IGNORECASE)
+_JSON_REPLY = re.compile(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)', re.IGNORECASE | re.DOTALL)
 # WeKnora's own notice when the model spent its whole output budget before writing anything.
 _NO_TEXT_NOTICE = re.compile(r"output limit before any text was produced", re.IGNORECASE)
 _ATTEMPTS = 2
@@ -101,20 +108,63 @@ def parse_answer(text: str) -> Answer:
     labels, or the text is taken whole (an agent without this format, or a "Reply:" line that is
     part of the message).
     """
+    text = _FENCE.sub("", text.strip()).strip()
+    if text.startswith("{"):
+        return _json_answer(text)
     field = _REPLY_FIELD.search(text)
     if field is None:
-        return Answer(text.strip())
+        return Answer(text)
     labels = {}
     for line in text[: field.start()].splitlines():
         if not line.strip():
             continue
         label = _LABEL_LINE.fullmatch(line)
         if label is None:
-            return Answer(text.strip())
+            return Answer(text)
         labels[label.group(1).lower()] = label.group(2)
+    reply = text[field.end() :]
+    block = _BLOCK_MARK.match(reply)  # YAML block text: "reply: |-" and indented lines under it
+    if block is not None:
+        reply = textwrap.dedent(reply[block.end() :])
+    return Answer(reply.strip(), labels.get("kind", ""), labels.get("confidence", ""), True)
+
+
+def _label(value: object) -> str:
+    return value if isinstance(value, str) and _LABEL_VALUE.fullmatch(value) else ""
+
+
+def _json_answer(text: str) -> Answer:
+    """The same three fields written as a JSON object, whole or cut short inside `reply`."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = None
+    if isinstance(data, dict) and isinstance(data.get("reply"), str):
+        return Answer(
+            data["reply"].strip(), _label(data.get("kind")), _label(data.get("confidence")), True
+        )
+    labels = {m.group(1).lower(): m.group(2) for m in _JSON_LABEL.finditer(text)}
+    cut = _JSON_REPLY.search(text)
+    if cut is None:  # cut short before the reply field, or not our format at all
+        return Answer(
+            "" if labels else text,
+            labels.get("kind", ""),
+            labels.get("confidence", ""),
+            bool(labels),
+        )
     return Answer(
-        text[field.end() :].strip(), labels.get("kind", ""), labels.get("confidence", ""), True
+        _json_text(cut.group(1)), labels.get("kind", ""), labels.get("confidence", ""), True
     )
+
+
+def _json_text(body: str) -> str:
+    """A JSON string's content, possibly cut off: escapes decoded, a dangling escape dropped."""
+    for end in (len(body), len(body) - 1):
+        try:
+            return str(json.loads(f'"{body[:end]}"')).strip()
+        except ValueError:
+            continue
+    return body.replace("\\n", "\n").strip()
 
 
 def _no_reply(reply: AgentReply, answer: Answer) -> bool:
