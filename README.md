@@ -31,7 +31,7 @@ uv run python -m draft_service serve     # then open http://127.0.0.1:8000
 
 The page runs on this machine only (no login). It lists every Open / Pending ticket that has no
 agent reply yet, lets you filter by company and open a ticket (title, description, client name,
-client company, ticket ID). **Draft reply** masks the ticket, asks WeKnora's reply agent and shows
+client company, ticket ID). Loading the list and opening a ticket only read Freshdesk; **Generate** masks the ticket, asks WeKnora's reply agent and shows
 the validated draft; **Send as private note** posts it to the ticket as `Hi,` / message /
 `AI Assistant`. Nothing is posted without that click.
 

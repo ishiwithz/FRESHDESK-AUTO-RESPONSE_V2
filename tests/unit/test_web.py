@@ -112,7 +112,7 @@ def test_ticket_details(page: Page) -> None:
         "Cannot apply annual leave",
         "Nimal Perera cannot apply leave. Call 077 123 4567.",
         "Acme Lanka (Pvt) Ltd",
-        "Draft reply",
+        ">Generate<",
     ):
         assert expected in response.text
     assert "Send as private note" not in response.text  # nothing to send yet
@@ -132,7 +132,7 @@ def test_draft_then_send(page: Page) -> None:
     assert "Send as private note" in drafted.text
     assert page.freshdesk.notes == []  # drafting posts nothing
     assert "Nimal" not in page.agent.queries[0] and page.agent.deleted == ["session-1-1"]
-    assert "Draft ready" in page.http.get("/").text
+    assert "Reply ready" in page.http.get("/").text
 
     sent = page.post("/tickets/1/send")
     assert "Sent as private note 7001" in sent.text
@@ -189,7 +189,7 @@ def test_blocked_draft_cannot_be_sent(masker: PiiMasker, clean_env: None) -> Non
     drafted = page.post("/tickets/1/draft")
     assert "Not sendable" in drafted.text
     assert "Send as private note" not in drafted.text
-    assert "077 123 4567" not in drafted.text.split("AI draft")[1]  # the reply is not shown
+    assert "077 123 4567" not in drafted.text.split("AI reply")[1]  # the reply is not shown
     page.post("/tickets/1/send")
     assert page.freshdesk.notes == []
 
@@ -312,3 +312,11 @@ def test_unknown_automation_agent_is_shown_on_the_page(masker: PiiMasker, clean_
     text = page.http.get("/").text
     assert "match no Freshdesk agent" in text and "typo@support.example" in text
     assert "Already answered" not in text
+
+
+def test_list_and_details_never_call_weknora(page: Page) -> None:
+    page.http.get("/")
+    page.http.get("/tickets/1")
+    page.http.get("/tickets/2")
+    assert page.agent.created == [] and page.agent.queries == []  # only Generate calls WeKnora
+    assert page.freshdesk.writes() == []

@@ -2,7 +2,7 @@
 {% block body %}
 <h1>Tickets waiting for a first reply</h1>
 <div class="muted">
-  Open and Pending tickets with no agent reply yet.
+  Open and Pending tickets with no agent reply yet. Click a Ticket ID to read the ticket and generate a reply.
   {% if loaded_at %}Loaded {{ loaded_at.strftime("%Y-%m-%d %H:%M") }} ({{ loaded_at.tzname() }}).{% endif %}
   {% if sent %}{{ sent }} note{{ "" if sent == 1 else "s" }} sent since the page started.{% endif %}
 </div>
@@ -47,7 +47,7 @@
         <td>{{ ticket.client_name or "—" }}</td>
         <td>{{ ticket.subject or "(no title)" }}</td>
         <td>{{ ticket.status_name }}</td>
-        <td>{% if ticket.id in drafted %}<span class="tag">Draft ready</span>{% endif %}</td>
+        <td>{% if ticket.id in drafted %}<span class="tag">Reply ready</span>{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>

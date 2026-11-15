@@ -21,7 +21,7 @@
 
 {% if not note_id %}
 <div class="card">
-  <h2>AI draft</h2>
+  <h2>AI reply</h2>
   {% if blocked %}
   <div class="msg bad" style="margin-top:0">Not sendable: {{ blocked }}</div>
   {% endif %}
@@ -31,15 +31,18 @@
     {% endfor %}
     <div class="note"><pre>{{ note }}</pre></div>
   {% elif not blocked %}
-  <div class="muted">No draft yet. Drafting sends the masked ticket to WeKnora; nothing is posted to Freshdesk.</div>
+  <div class="muted">No reply yet. Generate sends the masked ticket details to WeKnora and shows its reply here.
+    Nothing is posted to Freshdesk until you send it yourself.</div>
   {% endif %}
   <div class="bar" style="margin-top:16px">
-    <form method="post" action="/tickets/{{ ticket.id }}/draft">
+    <form method="post" action="/tickets/{{ ticket.id }}/draft"
+          onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Generating… this can take a minute';">
       <input type="hidden" name="token" value="{{ token }}">
-      <button type="submit" {{ 'class=primary' if not draft }}>{{ "Draft again" if draft or blocked else "Draft reply" }}</button>
+      <button type="submit" {{ 'class=primary' if not draft }}>{{ "Generate again" if draft or blocked else "Generate" }}</button>
     </form>
     {% if draft %}
-    <form method="post" action="/tickets/{{ ticket.id }}/send">
+    <form method="post" action="/tickets/{{ ticket.id }}/send"
+          onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Sending…';">
       <input type="hidden" name="token" value="{{ token }}">
       <button type="submit" class="primary">Send as private note</button>
     </form>
