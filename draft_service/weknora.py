@@ -91,7 +91,11 @@ class WeKnoraClient:
         self._agent_id = settings.require("weknora_agent_id")
         self._http = httpx.Client(
             base_url=f"{base}/api/v1",
-            headers={"X-API-Key": settings.require("weknora_api_key")},
+            # WeKnora answers in the Accept-Language language and falls back to Chinese without it
+            headers={
+                "X-API-Key": settings.require("weknora_api_key"),
+                "Accept-Language": "en-US",
+            },
             timeout=httpx.Timeout(180.0, connect=5.0),
             transport=transport,
         )

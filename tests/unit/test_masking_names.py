@@ -724,3 +724,46 @@ GIVEN_NAME_TERMS = Allowlist.from_terms([], ["Mark", "May", "Nopay"])
 def test_a_single_word_guide_term_cuts_a_label_name_only_at_its_end(text: str, name: str) -> None:
     found = names.salutations(text, GIVEN_NAME_TERMS)
     assert [text[s.start : s.end] for s in found] == [name]
+
+
+# --- names after a courtesy title (live check of 2026-11-13; synthetic names) ---
+
+
+def _titled(text: str) -> list[str]:
+    from kb_core.masking.names import salutations
+
+    return [text[s.start : s.end] for s in salutations(text)]
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("Mr. R W C P RATNAWEERA", ["R W C P RATNAWEERA"]),
+        ("Miss. W.A.C.  DILRUKSHI", ["W.A.C.  DILRUKSHI"]),
+        ("Ms. S N  LOKUGE", ["S N  LOKUGE"]),
+        ("MS. T L W ABEYSEKARA", ["T L W ABEYSEKARA"]),
+        ("Mrs Chamari Wijesinghe called today", ["Chamari Wijesinghe"]),
+        ("Dr. Amal de Zoysa", ["Amal"]),  # a lower-case particle ends it; layer 4 reads the rest
+        ("ask Mr Jayalath, please", ["Jayalath"]),
+        ("Mr. Jayalath. The report is wrong", ["Jayalath"]),
+        ("Mr. Jayalath Please check", ["Jayalath"]),
+        ("110955\n Mr. M N M B JAYALATH \n\n 110855", ["M N M B JAYALATH"]),
+    ],
+)
+def test_names_after_a_courtesy_title(text: str, names: list[str]) -> None:
+    assert _titled(text) == names
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Open MS Excel and export",  # a product, no full stop after MS
+        "Mr. R",  # initials alone
+        "Mr. and Mrs. are both options in the Title list",
+        "The Dr field is 2500",
+        "Ms.\nPlease check",  # the name must be on the title's line
+        "PROF tax",
+    ],
+)
+def test_no_name_after_a_title_look_alike(text: str) -> None:
+    assert _titled(text) == []

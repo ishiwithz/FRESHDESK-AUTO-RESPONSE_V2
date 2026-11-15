@@ -1108,3 +1108,25 @@ def test_a_full_name_that_starts_with_a_guide_term_is_learned(product_masker: Pi
     s = product_masker.session()
     s.mask("Grace Wickramasinghe cannot apply leave.")
     assert "wickramasinghe" not in s.mask("pls check wickramasinghe leave").text
+
+
+def test_headerless_staff_list_is_masked(masker: PiiMasker) -> None:
+    """The shape that leaked in the live check of 2026-11-13, with synthetic people."""
+    text = (
+        "Please immediately do the same for the following 03 as well\n\n\n"
+        " 110955 \n Ms. S N  LOKUGE \n\n\n"
+        " 111052 \n Miss. W.A.C.  DILRUKSHI \n\n\n"
+        " 111045 \n Mr. R W C P RATNAWEERA \n"
+    )
+    session = masker.session()
+    out = session.mask(text).text
+
+    for value in ("LOKUGE", "DILRUKSHI", "RATNAWEERA", "110955", "111052", "111045", "W.A.C"):
+        assert value not in out
+    assert "Please immediately do the same for the following 03 as well" in out
+    assert out.count("<PERSON_") == 3 and out.count("<NUMBER_") == 3
+    assert session.unmask(out).split() == text.split()  # a name's inner spaces are tidied
+    leaked = session.find_leaks("Updated for Ms. LOKUGE (110955).")
+    assert {leak.kind for leak in leaked} == {"PERSON", "NUMBER"} and all(
+        leak.echo for leak in leaked
+    )

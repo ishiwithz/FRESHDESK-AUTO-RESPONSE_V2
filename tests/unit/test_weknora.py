@@ -49,6 +49,7 @@ def test_create_session_sends_ticket_id_only_and_the_api_key(clean_env: None) ->
     request = seen[0]
     assert (request.method, request.url.path) == ("POST", "/api/v1/sessions")
     assert request.headers["X-API-Key"] == "key-1"
+    assert request.headers["Accept-Language"] == "en-US"  # or WeKnora answers in Chinese
     assert json.loads(request.content) == {"title": "ticket-10231"}
 
 
