@@ -92,6 +92,11 @@ _FENCE = re.compile(r"^```[a-zA-Z]*[ \t]*\n|\n```[ \t]*$")  # a ```json / ```yam
 _BLOCK_MARK = re.compile(r"[|>][+-]?[ \t]*\n")
 _JSON_LABEL = re.compile(r'"(kind|confidence)"\s*:\s*"([\w-]{1,30})"', re.IGNORECASE)
 _JSON_REPLY = re.compile(r'"reply"\s*:\s*"((?:[^"\\]|\\.)*)', re.IGNORECASE | re.DOTALL)
+# The agent's working fields after the reply (decision 17): never part of the note.
+_AFTER_REPLY = re.compile(
+    r"^[ \t]*(guide_sections_used|asked_client_for|notes_for_engineer)[ \t]*:",
+    re.IGNORECASE | re.MULTILINE,
+)
 # WeKnora's own notice when the model spent its whole output budget before writing anything.
 _NO_TEXT_NOTICE = re.compile(r"output limit before any text was produced", re.IGNORECASE)
 _ATTEMPTS = 2
@@ -104,9 +109,10 @@ NO_REPLY = (
 def parse_answer(text: str) -> Answer:
     """The reply agent answers as `kind: ...` / `confidence: ...` / `reply: ...` (decision 16).
 
-    Only the text after `reply:` is the reply. The lines above it must be nothing but those two
-    labels, or the text is taken whole (an agent without this format, or a "Reply:" line that is
-    part of the message).
+    Only the text after `reply:` is the reply, and it ends where the agent's working fields
+    (`guide_sections_used`, `asked_client_for`, `notes_for_engineer`) begin (decision 17). The
+    lines above it must be nothing but those two labels, or the text is taken whole (an agent
+    without this format, or a "Reply:" line that is part of the message).
     """
     text = _FENCE.sub("", text.strip()).strip()
     if text.startswith("{"):
@@ -123,6 +129,9 @@ def parse_answer(text: str) -> Answer:
             return Answer(text)
         labels[label.group(1).lower()] = label.group(2)
     reply = text[field.end() :]
+    after = _AFTER_REPLY.search(reply)
+    if after is not None:
+        reply = reply[: after.start()]
     block = _BLOCK_MARK.match(reply)  # YAML block text: "reply: |-" and indented lines under it
     if block is not None:
         reply = textwrap.dedent(reply[block.end() :])

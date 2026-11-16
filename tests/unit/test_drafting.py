@@ -168,6 +168,16 @@ def test_only_the_reply_field_becomes_the_draft(masker: PiiMasker) -> None:
     assert (result.kind, result.confidence) == ("incident", "check")
 
 
+def test_the_agents_working_fields_stay_out_of_the_draft(masker: PiiMasker) -> None:
+    fields = (
+        "\nguide_sections_used:\n  - c1\nasked_client_for:\n  - leave year"
+        "\nnotes_for_engineer: Confirm the leave type."
+    )
+    result = draft_reply(view(), [], AGENTS, FakeAgent(STRUCTURED + fields), masker)
+    assert isinstance(result, Draft)
+    assert result.text == "Please open **Leave Entry**.\n\nThen save."
+
+
 NOTICE = AgentReply(
     "Sorry, this answer hit the model's per-response output limit before any text was produced. "
     "Try narrowing the question, or raise max_completion_tokens.",
