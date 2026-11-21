@@ -98,8 +98,13 @@ class AutoDrafter:
         return job.next_run_time if job else None
 
     def attention(self) -> list[AutoRecord]:
-        """Held, blocked and failed tickets, newest first: the operator's to-do list."""
-        waiting = [r for r in self.records.values() if r.outcome is not Outcome.POSTED]
+        """Held, blocked and failed tickets not sent by hand since, newest first: the to-do list."""
+        sent = self.desk.board.sent
+        waiting = [
+            r
+            for r in self.records.values()
+            if r.outcome is not Outcome.POSTED and r.ticket_id not in sent
+        ]
         return sorted(waiting, key=lambda r: r.at, reverse=True)
 
     def posted(self) -> list[AutoRecord]:

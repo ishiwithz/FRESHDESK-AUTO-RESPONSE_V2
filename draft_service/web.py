@@ -12,7 +12,8 @@ from __future__ import annotations
 
 import logging
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs
 from zoneinfo import ZoneInfo
@@ -22,7 +23,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from draft_service.auto import AutoConfig, AutoDrafter
+from draft_service.auto import AutoConfig, AutoDrafter, AutoRecord
 from draft_service.desk import (
     EXPECTED,
     AlreadyHandledError,
@@ -67,6 +68,45 @@ def of_company(tickets: list[TicketView], company: str) -> list[TicketView]:
     if company == _NO_COMPANY:
         return [t for t in tickets if t.company_id is None]
     return [t for t in tickets if str(t.company_id) == company]
+
+
+@dataclass(frozen=True)
+class AutoView:
+    """The Automatic drafting card: times in the page's zone, records newest first."""
+
+    enabled: bool
+    companies: tuple[str, ...]
+    missing: list[str]
+    interval_minutes: int
+    window_hours: int
+    running: bool
+    last_run: datetime | None
+    last_counts: dict[str, int]
+    last_error: str | None
+    next_run: datetime | None
+    attention: list[AutoRecord]
+    posted: list[AutoRecord]
+    no_automation_agents: bool  # nothing can be drafted: the acknowledgement is never found
+
+
+def auto_view(drafter: AutoDrafter, zone: ZoneInfo, automation_agents: tuple[str, ...]) -> AutoView:
+    last = drafter.last_run
+    next_run = drafter.next_run
+    return AutoView(
+        enabled=drafter.enabled,
+        companies=drafter.config.companies,
+        missing=drafter.missing,
+        interval_minutes=drafter.config.interval_minutes,
+        window_hours=drafter.config.window_hours,
+        running=drafter.running,
+        last_run=last.started_at.astimezone(zone) if last else None,
+        last_counts=dict(last.counts) if last else {},
+        last_error=last.error if last else None,
+        next_run=next_run.astimezone(zone) if next_run else None,
+        attention=[replace(r, at=r.at.astimezone(zone)) for r in drafter.attention()],
+        posted=[replace(r, at=r.at.astimezone(zone)) for r in drafter.posted()],
+        no_automation_agents=drafter.enabled and not automation_agents,
+    )
 
 
 def create_app(services: Services, auto: AutoConfig | None = None) -> FastAPI:
@@ -117,8 +157,15 @@ def create_app(services: Services, auto: AutoConfig | None = None) -> FastAPI:
             "error": error,
             "unknown_agents": board.unknown_agents,
             "token": board.token,
+            "auto": auto_view(drafter, zone, services.automation_agents),
         }
         return _TEMPLATES.TemplateResponse(request, "index.html", context)
+
+    @app.post("/auto/run", dependencies=[Depends(checked_token)])
+    def run_now() -> RedirectResponse:
+        """Run automatic drafting now, in the background; the page shows it as running."""
+        drafter.start_run()
+        return RedirectResponse("/", status_code=303)
 
     @app.post("/refresh", dependencies=[Depends(checked_token)])
     def refresh() -> RedirectResponse:
@@ -143,6 +190,7 @@ def create_app(services: Services, auto: AutoConfig | None = None) -> FastAPI:
             "note_id": board.sent.get(ticket_id),
             "message": message,
             "token": board.token,
+            "auto": drafter.records.get(ticket_id),
         }
         return _TEMPLATES.TemplateResponse(request, "ticket.html", context)
 

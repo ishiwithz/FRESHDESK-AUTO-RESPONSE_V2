@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
 from draft_service.auto import (
     FIRST_RUN_DELAY,
@@ -240,3 +241,64 @@ def test_auto_config_comes_from_the_settings(
     monkeypatch.setenv("AUTO_DRAFT_INTERVAL_MINUTES", "30")
     settings = Settings(_env_file=None, database_url="postgresql://x")  # type: ignore[call-arg]
     assert auto_config(settings) == AutoConfig((ACME, "Beta Holdings PLC"), 30, 24)
+
+
+def page(auto: Auto) -> TestClient:
+    return TestClient(auto.app, base_url="http://127.0.0.1:8000")
+
+
+def test_the_page_says_when_automatic_drafting_is_off(masker: PiiMasker, clean_env: None) -> None:
+    auto = Auto(masker, [ticket(1, created_at=RECENT)], companies=())
+    html = page(auto).get("/").text
+    assert "Automatic drafting" in html and "Set AUTO_DRAFT_COMPANIES" in html
+    assert "/auto/run" not in html
+
+
+def test_a_held_ticket_waits_on_the_page_and_can_be_sent_by_hand(auto: Auto) -> None:
+    auto.agent.truncated = True
+    auto.drafter.run_once()
+    http = page(auto)
+    html = http.get("/").text
+    assert "Needs attention (1)" in html and 'href="/tickets/1"' in html and "Held" in html
+    assert "1 held" in html and ACME in html
+    ticket_page = http.get("/tickets/1").text
+    assert "Held by automatic drafting" in ticket_page and "Send as private note" in ticket_page
+
+    auto.agent.truncated = False  # generate again: a clean draft this time
+    token = auto.board.token
+    assert http.post("/tickets/1/draft", data={"token": token}).status_code == 200
+    http.post("/tickets/1/send", data={"token": token})
+    assert [tid for tid, _ in auto.freshdesk.notes] == [1]
+    assert auto.drafter.attention() == []
+    assert "Held by automatic drafting" not in http.get("/tickets/1").text
+    assert "Needs attention" not in http.get("/").text
+
+
+def test_a_posted_ticket_says_so_on_its_page(auto: Auto) -> None:
+    auto.drafter.run_once()
+    html = page(auto).get("/tickets/1").text
+    assert "Sent as private note 7001 automatically" in html
+
+
+def test_run_now_needs_the_form_token(auto: Auto) -> None:
+    http = page(auto)
+    assert http.post("/auto/run", data={"token": "wrong"}).status_code == 403
+    assert auto.drafter.records == {}
+    response = http.post("/auto/run", data={"token": auto.board.token}, follow_redirects=False)
+    assert response.status_code == 303
+    assert auto.drafter._thread is not None
+    auto.drafter._thread.join(timeout=30)
+    assert auto.outcome(1) is Outcome.POSTED
+
+
+def test_the_page_warns_about_names_and_missing_automation_agents(
+    masker: PiiMasker, clean_env: None
+) -> None:
+    auto = Auto(masker, [ticket(1, created_at=RECENT)], companies=(ACME, "Nobody Ltd"))
+    auto.drafter.run_once()
+    html = page(auto).get("/").text
+    assert "match no Freshdesk company" in html and "Nobody Ltd" in html
+
+    services = auto.app.state.desk.services
+    services.automation_agents = ()
+    assert "FRESHDESK_AUTOMATION_AGENTS is empty" in page(auto).get("/").text

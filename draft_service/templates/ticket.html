@@ -5,7 +5,15 @@
 <h1>Ticket #{{ ticket.id }}</h1>
 
 {% if message %}<div class="msg warn">{{ message }}</div>{% endif %}
-{% if note_id %}<div class="msg ok">Sent as private note {{ note_id }}. Review it in Freshdesk.</div>{% endif %}
+{% if note_id %}<div class="msg ok">Sent as private note {{ note_id }}{{ " automatically" if auto and auto.outcome == "posted" }}. Review it in Freshdesk.</div>{% endif %}
+{% if note_id %}{# sent: nothing waits any more #}
+{% elif auto and auto.outcome == "held" %}
+<div class="msg warn">Held by automatic drafting: {{ auto.reason }} It was not posted. Read the draft, then send it or generate again.</div>
+{% elif auto and auto.outcome == "blocked" %}
+<div class="msg warn">Automatic drafting did not post this ticket: {{ auto.reason }} Generate again to try once more.</div>
+{% elif auto and auto.outcome == "failed" %}
+<div class="msg warn">Automatic drafting failed ({{ auto.reason }}). It tries again on the next run, or generate it now.</div>
+{% endif %}
 
 <div class="card">
   <h2>Ticket details</h2>
