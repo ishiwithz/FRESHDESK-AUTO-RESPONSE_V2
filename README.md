@@ -33,12 +33,25 @@ The page runs on this machine only (no login). It lists every Open / Pending tic
 agent reply yet, lets you filter by company and open a ticket (title, description, client name,
 client company, ticket ID). Loading the list and opening a ticket only read Freshdesk; **Generate** masks the ticket, asks WeKnora's reply agent and shows
 the validated draft; **Send as private note** posts it to the ticket as `Hi,` / message /
-`AI Assistant`. Nothing is posted without that click.
+`AI Assistant`. Nothing is posted without that click, except for the companies drafted
+automatically (below).
 
 It needs `FRESHDESK_DOMAIN`, `FRESHDESK_API_KEY`, `WEKNORA_BASE_URL`, `WEKNORA_API_KEY` and
 `WEKNORA_KB_ID` and `WEKNORA_AGENT_ID` in `.env`. If an automation replies under an agent account,
 list that agent in `FRESHDESK_AUTOMATION_AGENTS` (e-mail or agent ID, comma-separated) so its
 replies are not taken for a human reply.
+
+### Automatic private notes (phase 2)
+
+Set `AUTO_DRAFT_COMPANIES` in `.env` to the Freshdesk company names to automate (comma-separated,
+spelled as in Freshdesk) and restart the page (or `docker compose up -d --build`). Every
+`AUTO_DRAFT_INTERVAL_MINUTES` (15), each new Open / Pending ticket of those companies (created in the
+last `AUTO_DRAFT_WINDOW_HOURS`, 24) gets a draft once the automated acknowledgement is on it, and a
+draft without warnings is posted as the private note — after the due-date note and the
+acknowledgement. The **Automatic drafting** card on the list page shows the last and next run and a
+**Run now** button. Drafts with warnings, blocked drafts and failures are not posted: they are
+listed under **Needs attention**; open one to read it, generate it again or send it. Each ticket is
+drafted automatically once (decision 20).
 
 ### Running it in Docker
 

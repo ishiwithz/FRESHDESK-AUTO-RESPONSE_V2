@@ -47,6 +47,14 @@ WeKnora calls: `POST /api/v1/sessions`, `POST /api/v1/agent-chat/{session_id}` (
 `{"query": "Subject:<title>.Description:<description>", "agent_id": "…", "knowledge_base_ids": ["…"]}`
 (decision 11); the query is the masked ticket.
 
+### 3.2 Phase 2: automatic private notes for selected companies (decision 20)
+`serve` also runs a scheduler when `AUTO_DRAFT_COMPANIES` is set. Every
+`AUTO_DRAFT_INTERVAL_MINUTES` it reads the Open / Pending tickets of those companies created in the
+last `AUTO_DRAFT_WINDOW_HOURS`. A ticket with the automated acknowledgement, no human agent reply
+and no AI note is drafted (steps 3 to 5) and, when the draft has no warnings, posted (step 6). Other
+drafts are not posted: the page lists them under **Needs attention** to be generated again and sent
+by hand. Each ticket is drafted once. The page shows the last and next run and has **Run now**.
+
 ## 4. Feedback service (daily)
 1. Find closed tickets that have our AI note.
 2. Read the team lead's rating note (Approved as is / Approved with Edits / Rejected) and the final
@@ -62,7 +70,8 @@ No ticket text is stored unmasked.
 `POSTGRES_PASSWORD`, `DATABASE_URL`, `WEKNORA_BASE_URL`, `WEKNORA_API_KEY`, `FRESHDESK_DOMAIN`,
 `FRESHDESK_API_KEY`, `FRESHDESK_CALLS_PER_MINUTE`, `TZ`, `DAILY_SYNC_TIME`, `LOG_LEVEL`,
 `MASKING_CLIENT_PATTERNS_FILE`; Phase 1 adds `WEKNORA_KB_ID`, `WEKNORA_AGENT_ID`,
-`DRAFT_LOOKBACK_DAYS`, `UI_PORT`, `FRESHDESK_AUTOMATION_AGENTS`.
+`DRAFT_LOOKBACK_DAYS`, `UI_PORT`, `FRESHDESK_AUTOMATION_AGENTS`. Phase 2 adds
+`AUTO_DRAFT_COMPANIES`, `AUTO_DRAFT_INTERVAL_MINUTES`, `AUTO_DRAFT_WINDOW_HOURS`.
 
 ## 7. Open questions
 - Which WeKnora version and deployment (same VM, Docker)? API 1 and 2 are settled (decision 9);
