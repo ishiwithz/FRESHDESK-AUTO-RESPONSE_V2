@@ -12,6 +12,7 @@ from draft_service.drafting import (
     draft_reply,
     known_values,
     parse_answer,
+    without_citations,
 )
 from draft_service.tickets import TicketView, to_view
 from draft_service.weknora import AgentReply, WeKnoraError
@@ -166,6 +167,34 @@ def test_only_the_reply_field_becomes_the_draft(masker: PiiMasker) -> None:
     assert isinstance(result, Draft)
     assert result.text == "Please open **Leave Entry**.\n\nThen save."
     assert (result.kind, result.confidence) == ("incident", "check")
+
+
+CITE = '<kb doc="GUIDE.pdf" chunk_id="00000000-0000-0000-0000-000000000001" kb_id="kb-1" />'
+
+
+@pytest.mark.parametrize(
+    ("text", "clean"),
+    [
+        (f"Open the form.{CITE}\n\nThen save.{CITE}", "Open the form.\n\nThen save."),
+        (f"1. Click **Save**. {CITE}\n2. Close.", "1. Click **Save**.\n2. Close."),
+        ('Open it.<KB doc="a.pdf" chunk_id="c1">x</KB> Done.', "Open it. Done."),
+        ("Use the <b>Save</b> button.", "Use the <b>Save</b> button."),  # other tags stay
+    ],
+)
+def test_without_citations(text: str, clean: str) -> None:
+    assert without_citations(text) == clean
+
+
+def test_citations_stay_out_of_the_draft(masker: PiiMasker) -> None:
+    text = f"kind: how_to\nconfidence: high\nreply: Open the form.{CITE}\n\nThen save.{CITE}"
+    result = draft_reply(view(), [], AGENTS, FakeAgent(text), masker)
+    assert isinstance(result, Draft)
+    assert result.text == "Open the form.\n\nThen save."
+
+
+def test_a_reply_of_only_citations_is_blocked(masker: PiiMasker) -> None:
+    result = draft_reply(view(), [], AGENTS, FakeAgent(CITE), masker)
+    assert isinstance(result, Blocked)
 
 
 def test_the_agents_working_fields_stay_out_of_the_draft(masker: PiiMasker) -> None:

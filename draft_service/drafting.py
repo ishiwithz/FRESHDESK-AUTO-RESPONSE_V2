@@ -97,6 +97,8 @@ _AFTER_REPLY = re.compile(
     r"^[ \t]*(guide_sections_used|asked_client_for|notes_for_engineer)[ \t]*:",
     re.IGNORECASE | re.MULTILINE,
 )
+# WeKnora's source citations, `<kb doc="…" chunk_id="…" kb_id="…" />` (decision 18).
+_CITATION = re.compile(r"[ \t]*<kb\b[^>]*>(?:[^<]*</kb>)?", re.IGNORECASE)
 # WeKnora's own notice when the model spent its whole output budget before writing anything.
 _NO_TEXT_NOTICE = re.compile(r"output limit before any text was produced", re.IGNORECASE)
 _ATTEMPTS = 2
@@ -136,6 +138,11 @@ def parse_answer(text: str) -> Answer:
     if block is not None:
         reply = textwrap.dedent(reply[block.end() :])
     return Answer(reply.strip(), labels.get("kind", ""), labels.get("confidence", ""), True)
+
+
+def without_citations(reply: str) -> str:
+    """The reply without WeKnora's `<kb … />` source tags: they mean nothing to the client."""
+    return _CITATION.sub("", reply).strip()
 
 
 def _label(value: object) -> str:
@@ -232,7 +239,7 @@ def draft_reply(
         log.warning("no reply text", extra={"ticket_id": ticket.id, "attempt": attempt})
     else:
         raise WeKnoraError(NO_REPLY)
-    result = _validated(session, answer.reply, all_deleted, reply.truncated)
+    result = _validated(session, without_citations(answer.reply), all_deleted, reply.truncated)
     if isinstance(result, Draft):
         result = Draft(result.text, result.warnings, answer.kind, answer.confidence)
     outcome = "blocked" if isinstance(result, Blocked) else "drafted"
