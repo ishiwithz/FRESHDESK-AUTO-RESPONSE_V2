@@ -23,3 +23,10 @@ RUN python -c "import spacy; spacy.load('en_core_web_lg')"
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin kb
 USER kb
+
+# The operator page. Inside the container it binds 0.0.0.0 so Docker can forward the port;
+# docker-compose.yml publishes it on 127.0.0.1 of the machine only (decision 19).
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
+    CMD python -c "import os, socket; socket.create_connection(('127.0.0.1', int(os.environ.get('UI_PORT', '8000'))), 3).close()"
+CMD ["python", "-m", "draft_service", "serve", "--host", "0.0.0.0"]

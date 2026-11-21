@@ -35,6 +35,11 @@ def main() -> None:
 @app.command()
 def serve(
     port: int | None = typer.Option(None, help="Port on 127.0.0.1 (default: UI_PORT from .env)."),
+    host: str = typer.Option(
+        HOST,
+        help="Address to bind. Only the Docker image uses 0.0.0.0, and Compose publishes the "
+        "port on 127.0.0.1 of the machine (decision 19).",
+    ),
 ) -> None:
     """Start the operator page: load tickets, draft with WeKnora, send private notes."""
     settings = get_settings()
@@ -46,7 +51,7 @@ def serve(
         raise typer.Exit(1) from exc
     port = port or settings.ui_port
     typer.echo(f"Operator page: http://{HOST}:{port}  (this machine only; Ctrl+C to stop)")
-    uvicorn.run(create_app(services), host=HOST, port=port, log_config=None, access_log=False)
+    uvicorn.run(create_app(services), host=host, port=port, log_config=None, access_log=False)
 
 
 if __name__ == "__main__":

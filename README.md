@@ -39,3 +39,17 @@ It needs `FRESHDESK_DOMAIN`, `FRESHDESK_API_KEY`, `WEKNORA_BASE_URL`, `WEKNORA_A
 `WEKNORA_KB_ID` and `WEKNORA_AGENT_ID` in `.env`. If an automation replies under an agent account,
 list that agent in `FRESHDESK_AUTOMATION_AGENTS` (e-mail or agent ID, comma-separated) so its
 replies are not taken for a human reply.
+
+### Running it in Docker
+
+Instead of `uv run … serve` in a terminal, the page can run in a container that starts again
+with Docker Desktop (needs Docker Desktop running and the same `.env`):
+
+```powershell
+docker compose up -d --build     # build and start; then open http://127.0.0.1:8000
+docker compose logs -f           # follow the logs
+docker compose down              # stop
+```
+
+The port is published on 127.0.0.1 only, as with `uv run` (decision 19). Run one or the other:
+both use `UI_PORT`. After changing code or `.env`, run `docker compose up -d --build` again.
