@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     # agents whose public replies are automated and do not count as an agent reply:
     # e-mail addresses or numeric Freshdesk agent IDs, separated by commas
     freshdesk_automation_agents: str = ""
+    # automatic private notes (decision 20): Freshdesk company names, separated by commas;
+    # empty means automatic drafting is off
+    auto_draft_companies: str = ""
+    auto_draft_interval_minutes: int = Field(default=15, ge=5)
+    auto_draft_window_hours: int = Field(default=24, ge=1)  # only tickets created this recently
     tz: str = "Asia/Colombo"
     daily_sync_time: time = time(2, 0)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
@@ -73,6 +78,12 @@ class Settings(BaseSettings):
     def automation_agents(self) -> tuple[str, ...]:
         """`FRESHDESK_AUTOMATION_AGENTS` as a list: trimmed, empty entries dropped."""
         entries = (entry.strip() for entry in self.freshdesk_automation_agents.split(","))
+        return tuple(entry for entry in entries if entry)
+
+    @property
+    def auto_companies(self) -> tuple[str, ...]:
+        """`AUTO_DRAFT_COMPANIES` as a list: trimmed, empty entries dropped."""
+        entries = (entry.strip() for entry in self.auto_draft_companies.split(","))
         return tuple(entry for entry in entries if entry)
 
     def require(self, field: str) -> str:

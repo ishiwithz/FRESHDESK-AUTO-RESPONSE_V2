@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from draft_service.tickets import (
     automation_agent_ids,
     client_messages,
+    has_acknowledgement,
     has_agent_reply,
     has_ai_note,
     is_waiting,
@@ -139,6 +140,15 @@ def test_reply_of_an_automation_agent_is_not_an_agent_reply() -> None:
     assert has_agent_reply([reply(77)])  # nothing configured: any agent's reply counts
     assert not has_agent_reply([reply(77)], AUTO)
     assert has_agent_reply([reply(77), reply(1, "Please try again.")], AUTO)
+
+
+def test_has_acknowledgement_is_a_public_reply_of_an_automation_agent() -> None:
+    client = {"private": False, "incoming": True, "user_id": 77, "body_text": "Hi"}
+    note = {"private": True, "incoming": False, "user_id": 77, "body_text": "Due date set"}
+    assert has_acknowledgement([reply(77)], AUTO)
+    assert not has_acknowledgement([reply(1)], AUTO)  # a human agent's reply
+    assert not has_acknowledgement([client, note], AUTO)
+    assert not has_acknowledgement([reply(77)], frozenset())  # no automation agents configured
 
 
 def test_load_waiting_keeps_tickets_answered_only_by_automation(clean_env: None) -> None:

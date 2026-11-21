@@ -24,6 +24,8 @@ def test_defaults(clean_env: None) -> None:
     assert s.weknora_base_url is None and s.weknora_api_key is None
     assert s.weknora_kb_id is None and s.weknora_agent_id is None
     assert s.draft_lookback_days == 30 and s.ui_port == 8000
+    assert s.auto_companies == () and s.auto_draft_interval_minutes == 15
+    assert s.auto_draft_window_hours == 24
 
 
 def test_env_example_lists_exactly_the_settings_fields(clean_env: None) -> None:
@@ -67,6 +69,8 @@ def test_crlf_env_file(clean_env: None, tmp_path: Path) -> None:
         ("WEKNORA_BASE_URL", "ftp://x", "WEKNORA_BASE_URL"),
         ("DRAFT_LOOKBACK_DAYS", "0", "draft_lookback_days"),
         ("UI_PORT", "70000", "ui_port"),
+        ("AUTO_DRAFT_INTERVAL_MINUTES", "4", "auto_draft_interval_minutes"),
+        ("AUTO_DRAFT_WINDOW_HOURS", "0", "auto_draft_window_hours"),
     ],
 )
 def test_invalid_values_rejected(
@@ -114,3 +118,8 @@ def test_automation_agents_is_a_trimmed_list(
     assert make().automation_agents == ()
     monkeypatch.setenv("FRESHDESK_AUTOMATION_AGENTS", " auto@support.example , 905,, ")
     assert make().automation_agents == ("auto@support.example", "905")
+
+
+def test_auto_companies_is_a_trimmed_list(clean_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AUTO_DRAFT_COMPANIES", " Acme Lanka (Pvt) Ltd ,, Beta Holdings PLC ")
+    assert make().auto_companies == ("Acme Lanka (Pvt) Ltd", "Beta Holdings PLC")

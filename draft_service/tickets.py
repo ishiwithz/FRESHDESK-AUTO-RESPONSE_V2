@@ -187,6 +187,19 @@ def has_agent_reply(
     )
 
 
+def has_acknowledgement(
+    conversations: Iterable[Conversation], automation_agents: frozenset[int]
+) -> bool:
+    """The automated acknowledgement is on the ticket: a public reply by an automation agent.
+
+    Automatic drafting waits for it, so the AI note comes after it (decision 20).
+    """
+    return any(
+        not c.get("private") and not c.get("incoming") and c.get("user_id") in automation_agents
+        for c in conversations
+    )
+
+
 def has_ai_note(conversations: Iterable[Conversation]) -> bool:
     """Our own private note is already on the ticket (it ends with the sign-off)."""
     return any(
