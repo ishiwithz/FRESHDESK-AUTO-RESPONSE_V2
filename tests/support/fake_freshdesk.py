@@ -67,6 +67,31 @@ class FakeFreshdesk:
         )
         return FreshdeskClient(settings, httpx.MockTransport(self._handle), pace=False)
 
+    def acknowledge(self, *ticket_ids: int, agent_id: int = 77) -> None:
+        """The automated acknowledgement (a public reply by the automation agent) on each ticket,
+        after the due-date note (a private system note)."""
+        for ticket_id in ticket_ids:
+            self.conversations.setdefault(ticket_id, []).extend(
+                [
+                    {
+                        "private": True,
+                        "incoming": False,
+                        "user_id": None,
+                        "source": 15,
+                        "body_text": "Due date set.",
+                        "created_at": "2026-11-13T05:00:00Z",
+                    },
+                    {
+                        "private": False,
+                        "incoming": False,
+                        "user_id": agent_id,
+                        "source": 0,
+                        "body_text": "We received your request.",
+                        "created_at": "2026-11-13T05:00:01Z",
+                    },
+                ]
+            )
+
     def writes(self) -> list[httpx.Request]:
         return [r for r in self.requests if r.method != "GET"]
 
@@ -83,8 +108,20 @@ class FakeFreshdesk:
                 return httpx.Response(401)
             if self.refuse_combined_include and "," in request.url.params.get("include", ""):
                 return httpx.Response(400, json={"description": "Validation failed"})
-            listed = [self._listed(t, request) for t in self.tickets.values()]
+            tickets = list(self.tickets.values())
+            if company := request.url.params.get("company_id"):
+                tickets = [t for t in tickets if str(t["company_id"]) == company]
+            listed = [self._listed(t, request) for t in tickets]
             return httpx.Response(200, json=listed if page == 1 else [])
+        if parts == ["companies", "autocomplete"]:
+            # Freshdesk matches the start of the name; the client keeps the exact match only
+            name = request.url.params.get("name", "").casefold()
+            companies = {
+                t["company"]["id"]: t["company"]
+                for t in self.tickets.values()
+                if t["company"] and t["company"]["name"].casefold().startswith(name)
+            }
+            return httpx.Response(200, json={"companies": list(companies.values())})
         if parts == ["agents"]:
             return httpx.Response(200, json=self.agents if page == 1 else [])
         if parts[0] == "tickets" and len(parts) == 2:

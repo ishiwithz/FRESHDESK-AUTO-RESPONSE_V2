@@ -5,6 +5,7 @@ from __future__ import annotations
 import typer
 import uvicorn
 
+from draft_service.auto import AutoConfig, start_scheduler
 from draft_service.freshdesk import FreshdeskClient
 from draft_service.web import HOST, Services, create_app
 from draft_service.weknora import WeKnoraClient
@@ -50,8 +51,28 @@ def serve(
         typer.echo(f"serve: {exc} (see .env.example)", err=True)
         raise typer.Exit(1) from exc
     port = port or settings.ui_port
+    page = create_app(services, auto_config(settings))
+    scheduler = start_scheduler(page.state.auto, settings.tz)
     typer.echo(f"Operator page: http://{HOST}:{port}  (this machine only; Ctrl+C to stop)")
-    uvicorn.run(create_app(services), host=host, port=port, log_config=None, access_log=False)
+    if scheduler:
+        typer.echo(
+            f"Automatic drafting: {len(settings.auto_companies)} companies, "
+            f"every {settings.auto_draft_interval_minutes} minutes"
+        )
+    try:
+        uvicorn.run(page, host=host, port=port, log_config=None, access_log=False)
+    finally:
+        if scheduler:
+            scheduler.shutdown(wait=False)
+
+
+def auto_config(settings: Settings) -> AutoConfig:
+    """Automatic drafting from `.env` (decision 20); no companies means it is off."""
+    return AutoConfig(
+        companies=settings.auto_companies,
+        interval_minutes=settings.auto_draft_interval_minutes,
+        window_hours=settings.auto_draft_window_hours,
+    )
 
 
 if __name__ == "__main__":

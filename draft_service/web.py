@@ -22,6 +22,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from draft_service.auto import AutoConfig, AutoDrafter
 from draft_service.desk import (
     EXPECTED,
     AlreadyHandledError,
@@ -68,14 +69,17 @@ def of_company(tickets: list[TicketView], company: str) -> list[TicketView]:
     return [t for t in tickets if str(t.company_id) == company]
 
 
-def create_app(services: Services) -> FastAPI:
+def create_app(services: Services, auto: AutoConfig | None = None) -> FastAPI:
+    """The page; `auto` lists the companies drafted automatically (off when None or empty)."""
     app = FastAPI(title="Reply drafting", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=[HOST, "localhost"])
     board = Board()
     desk = Desk(services, board)
+    drafter = AutoDrafter(desk, auto or AutoConfig())
     zone = ZoneInfo(services.tz)
     app.state.board = board
     app.state.desk = desk
+    app.state.auto = drafter
 
     async def checked_token(request: Request) -> None:
         form = parse_qs((await request.body()).decode("utf-8", "replace"))
