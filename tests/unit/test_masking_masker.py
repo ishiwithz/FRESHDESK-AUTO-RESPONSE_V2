@@ -1207,3 +1207,23 @@ def test_the_leak_check_lets_a_leave_type_through(file_masker: PiiMasker) -> Non
     )
     assert s.find_leaks(reply) == []
     assert [leak.kind for leak in s.find_leaks("The balance of Ravindu is fixed.")] == ["PERSON"]
+
+
+# screen names that broke drafts in the live check of 2026-11-25: a module name taken for a
+# person ("Item Upload"), and a menu name holding a word of an agent account's name ("Data")
+
+
+def test_a_pay_item_upload_subject_keeps_its_screen_name(file_masker: PiiMasker) -> None:
+    s = file_masker.session(KnownValues(people=("Tharindi Abeykoon",)))
+    out = s.mask("Subject:Pay Item Upload Error - Incorrect Employee Number Validation.").text
+    assert "Pay Item Upload" in out, out
+    reply = "The Pay Item Upload fails when the Item Upload file has a wrong employee number."
+    assert s.find_leaks(reply) == []
+
+
+def test_a_menu_name_with_a_word_of_an_agent_account_passes(file_masker: PiiMasker) -> None:
+    s = file_masker.session(KnownValues(people=("Tharindi Abeykoon", "Data Sync Agent")))
+    s.mask("Description:Please create a view-only user for our audit team.")
+    reply = "1. Go to **Data Security > Security Groups**.\n2. Click **Add New**."
+    assert s.find_leaks(reply) == []
+    assert [leak.kind for leak in s.find_leaks("Data will call you.")] == ["PERSON"]

@@ -66,6 +66,12 @@ Leave Balance
 Update Leave Balance
 Leave History and Cancellation
 #
+# Screen and menu names that broke drafts in the live check of 2026-11-25: "Item Upload" was
+# taken for a person, and "Data" is a word of a Freshdesk agent account's name.
+Pay Item Upload
+Item Upload
+Data Security
+#
 # Regional statutory schemes and holidays the guides may not name (final review M2).
 PhilHealth
 Pag-IBIG
