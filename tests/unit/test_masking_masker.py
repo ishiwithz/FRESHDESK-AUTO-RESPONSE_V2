@@ -1162,6 +1162,42 @@ def test_a_leave_type_is_not_taken_for_a_name(file_masker: PiiMasker) -> None:
     assert out.count("<PERSON_") == 1
 
 
+LEAVE_TYPE_SENTENCES = [
+    "The employee's {t} balance is wrong.",
+    "{t} balance not updating",  # a subject line
+    "Please check {t} for March.",
+    "Unable to apply {t} since Monday.",
+]
+
+
+# the standard leave types the name layer took for a person before they were allow-listed
+@pytest.mark.parametrize(
+    "leave_type",
+    [
+        "Casual Leave",
+        "Sick Leave",
+        "Short Leave",
+        "Maternity Leave",
+        "Nopay Leave",
+        "Bereavement Leave",
+        "Hajj Leave",
+        "Overseas Leave",
+        "Lieu Leave",
+    ],
+)
+@pytest.mark.parametrize("sentence", LEAVE_TYPE_SENTENCES)
+def test_a_standard_leave_type_is_not_masked(
+    file_masker: PiiMasker, leave_type: str, sentence: str
+) -> None:
+    text = sentence.format(t=leave_type)
+    assert file_masker.mask(text).text == text
+
+
+def test_a_name_next_to_a_leave_type_is_still_masked(file_masker: PiiMasker) -> None:
+    out = file_masker.mask("The Sick Leave of Nadeesha Gunawardhana and Casual Leave are wrong.")
+    assert out.text == "The Sick Leave of <PERSON_1> and Casual Leave are wrong."
+
+
 def test_the_leak_check_lets_a_leave_type_through(file_masker: PiiMasker) -> None:
     s = file_masker.session(KnownValues(people=("Tharindi Abeykoon",)))
     s.mask(f"Description:{LIEU_LEAVE_TICKET}")

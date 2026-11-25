@@ -42,7 +42,26 @@ Utilized
 #
 # Leave types and leave screens the name layer took for a person (live check of 2026-11-25:
 # "Lieu Leave" became a name, so "Leave" was masked everywhere and the reply was blocked).
+Annual Leave
+Casual Leave
+Medical Leave
+Sick Leave
+Short Leave
+Half Day Leave
 Lieu Leave
+Maternity Leave
+Paternity Leave
+No Pay Leave
+Nopay Leave
+Unpaid Leave
+Duty Leave
+Study Leave
+Special Leave
+Compassionate Leave
+Bereavement Leave
+Compensatory Leave
+Hajj Leave
+Overseas Leave
 Leave Balance
 Update Leave Balance
 Leave History and Cancellation
