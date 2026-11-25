@@ -40,6 +40,13 @@ Clawback
 Utilised
 Utilized
 #
+# Leave types and leave screens the name layer took for a person (live check of 2026-11-25:
+# "Lieu Leave" became a name, so "Leave" was masked everywhere and the reply was blocked).
+Lieu Leave
+Leave Balance
+Update Leave Balance
+Leave History and Cancellation
+#
 # Regional statutory schemes and holidays the guides may not name (final review M2).
 PhilHealth
 Pag-IBIG

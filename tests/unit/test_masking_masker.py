@@ -1130,3 +1130,44 @@ def test_headerless_staff_list_is_masked(masker: PiiMasker) -> None:
     assert {leak.kind for leak in leaked} == {"PERSON", "NUMBER"} and all(
         leak.echo for leak in leaked
     )
+
+
+# a leave type taken for a name (live check of 2026-11-25): "Lieu Leave" became a PERSON, its
+# word "Leave" was then masked everywhere, and the leak check blocked the reply that named it
+
+
+@pytest.fixture
+def file_masker(name_analyzer: object) -> PiiMasker:
+    """The masker with the hand-kept allow-list only, as it runs without the guides."""
+    return PiiMasker(Allowlist.from_terms(file_terms()))
+
+
+LIEU_LEAVE_TICKET = (
+    "Hi, We have identified an issue with an employee's Lieu Leave balance. We are unable to "
+    'update the balance through the "Update Leave Balance" page, as the system indicates that '
+    'there is a pending leave application. However, upon checking the "Leave History and '
+    'Cancellation" page, we confirmed that all leave applications have either been approved or '
+    "rejected. We need to update the employee's Lieu Leave balance accordingly. "
+    "Employee No : 004821 ( Ravindu Kalansooriya )"
+)
+
+
+def test_a_leave_type_is_not_taken_for_a_name(file_masker: PiiMasker) -> None:
+    s = file_masker.session(KnownValues(people=("Tharindi Abeykoon",)))
+    out = s.mask(f"Description:{LIEU_LEAVE_TICKET}").text
+
+    for term in ("Lieu Leave balance", "Update Leave Balance", "Leave History and Cancellation"):
+        assert term in out, out
+    assert "Ravindu" not in out and "Kalansooriya" not in out and "004821" not in out
+    assert out.count("<PERSON_") == 1
+
+
+def test_the_leak_check_lets_a_leave_type_through(file_masker: PiiMasker) -> None:
+    s = file_masker.session(KnownValues(people=("Tharindi Abeykoon",)))
+    s.mask(f"Description:{LIEU_LEAVE_TICKET}")
+    reply = (
+        "Please open **Leave History and Cancellation** and cancel the pending Lieu Leave "
+        "application, then update the Lieu Leave balance on the Update Leave Balance page."
+    )
+    assert s.find_leaks(reply) == []
+    assert [leak.kind for leak in s.find_leaks("The balance of Ravindu is fixed.")] == ["PERSON"]
