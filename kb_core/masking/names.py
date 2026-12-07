@@ -378,10 +378,59 @@ def _name_follows(text: str, rest: list[re.Match[str]], terms: Allowlist | None)
     )
 
 
+# A courtesy title before a name. "MS" in capitals needs its full stop ("MS Excel" is a product).
+_COURTESY_TITLE = re.compile(
+    rf"(?<![\w.])(?:(?:Mr|MR|Mrs|MRS|Ms|Miss|MISS|Mx|Dr|DR|Prof)\.?|MS\.){_BLANKS}+(?=\S)"
+)
+# Initials as people write them in lists: "R", "S.", "W.A.C.", "W.A.C".
+_INITIALS = rf"(?:{_UPPER}\.)+{_UPPER}?|{_UPPER}"
+_TITLED_TOKEN = re.compile(rf"(?P<core>{_WORD}|{_INITIALS})(?P<tail>[,;:.!?)]*)")
+_INITIALS_TOKEN = re.compile(_INITIALS)
+_MAX_TITLED_TOKENS = 7  # "Mr. R W C P RATHNASURIYA": initials first, then the surname
+
+
+def _titled_names(text: str) -> Iterable[Span]:
+    """Names right after a courtesy title: "Mr. R W C P RATHNASURIYA", "Miss. W.A.C. DEWMINI".
+
+    Staff lists write a name as initials and a surname in capitals, which the language model does
+    not read as a name (live check of 2026-11-13). After "Mr", "Mrs", "Ms", "Miss", "Mx", "Dr" or
+    "Prof" the name is the initials and capitalised or ALL-CAPS words that follow on the line,
+    seven at most. It stops at punctuation after a word, at a word that is no name word ("Please",
+    "The") and at a lower-case word, and it needs one word of two letters or more: initials alone
+    ("Mr. R") are not taken. The title itself is not masked.
+    """
+    for title in _COURTESY_TITLE.finditer(text):
+        line_end = _REST_OF_LINE.match(text, title.end())
+        stop = line_end.end() if line_end else len(text)
+        start = end = None
+        has_word = False
+        for token in list(_NON_BLANK.finditer(text, title.end(), stop))[:_MAX_TITLED_TOKENS]:
+            m = _TITLED_TOKEN.fullmatch(token.group())
+            if m is None:
+                break
+            core = m.group("core")
+            initials = _INITIALS_TOKEN.fullmatch(core) is not None
+            if not initials and not is_name_word(core):
+                break
+            start = token.start() if start is None else start
+            end = token.start() + m.end("core")
+            has_word = has_word or not initials
+            if m.group("tail") and not initials:
+                break
+        if start is not None and end is not None and has_word:
+            yield Span(start, end, KIND, LAYER)
+
+
 def salutations(text: str, terms: Allowlist | None = None) -> list[Span]:
-    """Names after a greeting, a closing or a label; needs no model."""
+    """Names after a greeting, a closing, a label or a courtesy title; needs no model."""
     return _without_non_names(
-        text, (*_greeting_names(text), *_closing_names(text), *_labelled_names(text, terms))
+        text,
+        (
+            *_greeting_names(text),
+            *_closing_names(text),
+            *_labelled_names(text, terms),
+            *_titled_names(text),
+        ),
     )
 
 

@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Tickets waiting for a first reply</h1>
+<div class="muted">
+  Open and Pending tickets with no agent reply yet. Click a Ticket ID to read the ticket and generate a reply.
+  {% if loaded_at %}Loaded {{ loaded_at.strftime("%Y-%m-%d %H:%M") }} ({{ loaded_at.tzname() }}).{% endif %}
+  {% if sent %}{{ sent }} note{{ "" if sent == 1 else "s" }} sent since the page started.{% endif %}
+</div>
+
+{% if error %}<div class="msg bad">{{ error }}</div>{% endif %}
+{% if unknown_agents %}
+<div class="msg warn">FRESHDESK_AUTOMATION_AGENTS has entries that match no Freshdesk agent, so their
+  replies still count as agent replies: {{ unknown_agents|join(", ") }}</div>
+{% endif %}
+
+<div class="card" id="auto">
+  <div class="bar">
+    <h2 style="margin:0">Automatic drafting</h2>
+    {% if auto.enabled %}
+    <span class="tag">{{ "Running now…" if auto.running else "On" }}</span>
+    <form method="post" action="/auto/run" class="push">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button type="submit" {{ "disabled" if auto.running }}>Run now</button>
+    </form>
+    {% else %}
+    <span class="tag">Off</span>
+    {% endif %}
+  </div>
+  {% if auto.enabled %}
+  <div class="muted" style="margin-top:8px">
+    Every {{ auto.interval_minutes }} minutes, new tickets (created in the last {{ auto.window_hours }} hours) of
+    {{ auto.companies|join(", ") }} get a draft once the automated acknowledgement is on them.
+    Only a draft without warnings is posted as a private note; the others wait below.
+    {% if auto.last_run %}<br>Last run {{ auto.last_run.strftime("%Y-%m-%d %H:%M") }}:
+      {% for name, count in auto.last_counts|dictsort %}{{ count }} {{ name }}{{ ", " if not loop.last }}{% else %}nothing new{% endfor %}.
+    {% endif %}
+    {% if auto.next_run %}Next run {{ auto.next_run.strftime("%H:%M") }}.{% endif %}
+    {% if auto.posted %}{{ auto.posted|length }} note{{ "" if auto.posted|length == 1 else "s" }} posted automatically since the page started.{% endif %}
+  </div>
+  {% if auto.last_error %}<div class="msg bad">The last run failed: {{ auto.last_error }}</div>{% endif %}
+  {% if auto.missing %}
+  <div class="msg warn">AUTO_DRAFT_COMPANIES has names that match no Freshdesk company, so they are not drafted:
+    {{ auto.missing|join(", ") }}</div>
+  {% endif %}
+  {% if auto.no_automation_agents %}
+  <div class="msg warn">FRESHDESK_AUTOMATION_AGENTS is empty, so the automated acknowledgement is never found and
+    nothing is drafted automatically.</div>
+  {% endif %}
+  {% if auto.attention %}
+  <h3 style="font-size:14px;margin:16px 0 8px">Needs attention ({{ auto.attention|length }})</h3>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Ticket ID</th><th>Company</th><th>Title</th><th>Status</th><th>Reason</th><th>At</th></tr></thead>
+    <tbody>
+      {% for record in auto.attention %}
+      <tr>
+        <td class="id"><a href="/tickets/{{ record.ticket_id }}">#{{ record.ticket_id }}</a></td>
+        <td>{{ record.company or "—" }}</td>
+        <td>{{ record.subject or "(no title)" }}</td>
+        <td><span class="tag">{{ {"held": "Held", "blocked": "Blocked", "failed": "Failed, retried next run"}[record.outcome] }}</span></td>
+        <td>{{ record.reason }}</td>
+        <td>{{ record.at.strftime("%Y-%m-%d %H:%M") }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  {% endif %}
+  {% else %}
+  <div class="muted" style="margin-top:8px">Set AUTO_DRAFT_COMPANIES in .env to post drafts for selected companies automatically.</div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <div class="bar">
+    <form method="get" action="/" class="bar">
+      <label for="company">Company</label>
+      <select id="company" name="company" onchange="this.form.submit()">
+        <option value="">All companies ({{ total }})</option>
+        {% for option in companies %}
+        <option value="{{ option.value }}" {{ "selected" if option.value == company }}>{{ option.name }}</option>
+        {% endfor %}
+      </select>
+      <noscript><button type="submit">Filter</button></noscript>
+    </form>
+    <span class="muted">{{ tickets|length }} of {{ total }} shown</span>
+    <form method="post" action="/refresh" class="push">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button type="submit">Refresh from Freshdesk</button>
+    </form>
+  </div>
+</div>
+
+<div class="card table-wrap">
+  {% if tickets %}
+  <table>
+    <thead>
+      <tr><th>Ticket ID</th><th>Company</th><th>Client</th><th>Title</th><th>Status</th><th></th></tr>
+    </thead>
+    <tbody>
+      {% for ticket in tickets %}
+      <tr>
+        <td class="id"><a href="/tickets/{{ ticket.id }}">#{{ ticket.id }}</a></td>
+        <td>{{ ticket.company_name or "—" }}</td>
+        <td>{{ ticket.client_name or "—" }}</td>
+        <td>{{ ticket.subject or "(no title)" }}</td>
+        <td>{{ ticket.status_name }}</td>
+        <td>{% if ticket.id in drafted %}<span class="tag">Reply ready</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% elif not error %}
+  <div class="muted">No tickets are waiting{{ " for this company" if company }}.</div>
+  {% endif %}
+</div>
+{% endblock %}

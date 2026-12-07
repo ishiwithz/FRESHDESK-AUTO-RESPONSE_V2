@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Ticket #{{ ticket.id }}{% endblock %}
+{% block body %}
+<div><a href="/">&larr; All tickets</a></div>
+<h1>Ticket #{{ ticket.id }}</h1>
+
+{% if message %}<div class="msg warn">{{ message }}</div>{% endif %}
+{% if note_id %}<div class="msg ok">Sent as private note {{ note_id }}{{ " automatically" if auto and auto.outcome == "posted" }}. Review it in Freshdesk.</div>{% endif %}
+{% if note_id %}{# sent: nothing waits any more #}
+{% elif auto and auto.outcome == "held" %}
+<div class="msg warn">Held by automatic drafting: {{ auto.reason }} It was not posted. Read the draft, then send it or generate again.</div>
+{% elif auto and auto.outcome == "blocked" %}
+<div class="msg warn">Automatic drafting did not post this ticket: {{ auto.reason }} Generate again to try once more.</div>
+{% elif auto and auto.outcome == "failed" %}
+<div class="msg warn">Automatic drafting failed ({{ auto.reason }}). It tries again on the next run, or generate it now.</div>
+{% endif %}
+
+<div class="card">
+  <h2>Ticket details</h2>
+  <dl>
+    <dt>Ticket ID</dt><dd>{{ ticket.id }}</dd>
+    <dt>Title</dt><dd>{{ ticket.subject or "(no title)" }}</dd>
+    <dt>Client name</dt><dd>{{ ticket.client_name or "—" }}</dd>
+    <dt>Client company</dt><dd>{{ ticket.company_name or "—" }}</dd>
+    <dt>Status</dt><dd>{{ ticket.status_name }}</dd>
+    <dt>Description</dt><dd><pre>{{ ticket.description or "(no description loaded)" }}</pre></dd>
+  </dl>
+</div>
+
+{% if not note_id %}
+<div class="card">
+  <h2>AI reply</h2>
+  {% if blocked %}
+  <div class="msg bad" style="margin-top:0">Not sendable: {{ blocked }}</div>
+  {% endif %}
+  {% if draft %}
+    {% for warning in draft.warnings %}
+    <div class="msg warn" style="margin:0 0 12px">{{ warning }}</div>
+    {% endfor %}
+    {% if draft.kind or draft.confidence %}
+    <div class="muted" style="margin-bottom:10px">
+      {% if draft.kind %}Kind: <strong>{{ draft.kind }}</strong>{% endif %}
+      {% if draft.kind and draft.confidence %} &middot; {% endif %}
+      {% if draft.confidence %}Confidence: <strong>{{ draft.confidence }}</strong>{% endif %}
+      <span>(from the AI; not part of the note)</span>
+    </div>
+    {% endif %}
+    <div class="note"><pre>{{ note }}</pre></div>
+  {% elif not blocked %}
+  <div class="muted">No reply yet. Generate sends the masked ticket details to WeKnora and shows its reply here.
+    Nothing is posted to Freshdesk until you send it yourself.</div>
+  {% endif %}
+  <div class="bar" style="margin-top:16px">
+    <form method="post" action="/tickets/{{ ticket.id }}/draft"
+          onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Generating… this can take a minute';">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button type="submit" {{ 'class=primary' if not draft }}>{{ "Generate again" if draft or blocked else "Generate" }}</button>
+    </form>
+    {% if draft %}
+    <form method="post" action="/tickets/{{ ticket.id }}/send"
+          onsubmit="var b=this.querySelector('button');b.disabled=true;b.textContent='Sending…';">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button type="submit" class="primary">Send as private note</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}

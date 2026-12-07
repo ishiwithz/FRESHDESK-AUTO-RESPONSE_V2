@@ -77,6 +77,7 @@ _FUNCTION_WORDS = frozenset({"my", "the", "a", "an", "our", "your", "his", "her"
 _WORD_TOKEN = re.compile(r"\w+")
 _TOKEN = re.compile(r"\S+")
 _NAME_WORD = re.compile(r"[^\W\d_]{2,}")
+_INITIALS = re.compile(r"(?:[A-Z]\.)+[A-Z]?|[A-Z]")  # "S", "N.", "W.A.C."
 _NOT_DIGIT = re.compile(r"\D")
 _CENTS = re.compile(r"[.,]\d{1,2}(?!\d)")
 _NOT_ALNUM = re.compile(r"[\W_]")
@@ -523,11 +524,19 @@ class MaskSession:
         Kumarasiri" of a model span "Leave of Pradeep Kumarasiri"; nothing of "The Nopay"."""
         runs: list[list[str]] = [[]]
         for token in _TOKEN.finditer(text, span.start, span.end):
-            if is_name_word(token.group()) and not self._is_product_word_at(text, token):
+            if _INITIALS.fullmatch(token.group()) or (
+                is_name_word(token.group()) and not self._is_product_word_at(text, token)
+            ):
                 runs[-1].append(token.group())
             elif runs[-1]:
                 runs.append([])
-        return [" ".join(run) for run in runs if len(run) > 1]
+        # Initials count towards the two words ("S N LOKUGE" of a staff list, decision 13), so
+        # the surname is then masked on its own too; a run of initials alone is no name.
+        return [
+            " ".join(run)
+            for run in runs
+            if len(run) > 1 and not all(_INITIALS.fullmatch(word) for word in run)
+        ]
 
     def _is_product_word_at(self, text: str, token: re.Match[str]) -> bool:
         """A word of an allow-list term there; an everyday given name only inside a term that

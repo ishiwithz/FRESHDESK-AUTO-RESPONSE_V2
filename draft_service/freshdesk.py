@@ -140,8 +140,22 @@ class FreshdeskClient:
         params = {"company_id": company_id, "updated_since": since}
         return list(self._pages("/tickets", params))
 
-    def ticket(self, ticket_id: int) -> dict[str, Any]:
-        result: dict[str, Any] = self._get(f"/tickets/{ticket_id}").json()
+    def tickets_updated_since(self, updated_since: datetime, include: str) -> list[dict[str, Any]]:
+        """Every ticket updated since the given time, any status (the caller filters).
+
+        `include` embeds extra objects in each ticket ("stats,requester,company"). The list has
+        no description; read one ticket with `ticket` for that.
+        """
+        since = updated_since.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return list(self._pages("/tickets", {"updated_since": since, "include": include}))
+
+    def ticket(self, ticket_id: int, include: str | None = None) -> dict[str, Any]:
+        params = {"include": include} if include else None
+        result: dict[str, Any] = self._get(f"/tickets/{ticket_id}", params).json()
+        return result
+
+    def company(self, company_id: int) -> dict[str, Any]:
+        result: dict[str, Any] = self._get(f"/companies/{company_id}").json()
         return result
 
     def conversations(self, ticket_id: int) -> list[dict[str, Any]]:

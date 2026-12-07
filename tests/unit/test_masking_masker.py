@@ -1108,3 +1108,122 @@ def test_a_full_name_that_starts_with_a_guide_term_is_learned(product_masker: Pi
     s = product_masker.session()
     s.mask("Grace Wickramasinghe cannot apply leave.")
     assert "wickramasinghe" not in s.mask("pls check wickramasinghe leave").text
+
+
+def test_headerless_staff_list_is_masked(masker: PiiMasker) -> None:
+    """The shape that leaked in the live check of 2026-11-13, with synthetic people."""
+    text = (
+        "Please immediately do the same for the following 03 as well\n\n\n"
+        " 110955 \n Ms. S N  LOKUGE \n\n\n"
+        " 111052 \n Miss. W.A.C.  DILRUKSHI \n\n\n"
+        " 111045 \n Mr. R W C P RATNAWEERA \n"
+    )
+    session = masker.session()
+    out = session.mask(text).text
+
+    for value in ("LOKUGE", "DILRUKSHI", "RATNAWEERA", "110955", "111052", "111045", "W.A.C"):
+        assert value not in out
+    assert "Please immediately do the same for the following 03 as well" in out
+    assert out.count("<PERSON_") == 3 and out.count("<NUMBER_") == 3
+    assert session.unmask(out).split() == text.split()  # a name's inner spaces are tidied
+    leaked = session.find_leaks("Updated for Ms. LOKUGE (110955).")
+    assert {leak.kind for leak in leaked} == {"PERSON", "NUMBER"} and all(
+        leak.echo for leak in leaked
+    )
+
+
+# a leave type taken for a name (live check of 2026-11-25): "Lieu Leave" became a PERSON, its
+# word "Leave" was then masked everywhere, and the leak check blocked the reply that named it
+
+
+@pytest.fixture
+def file_masker(name_analyzer: object) -> PiiMasker:
+    """The masker with the hand-kept allow-list only, as it runs without the guides."""
+    return PiiMasker(Allowlist.from_terms(file_terms()))
+
+
+LIEU_LEAVE_TICKET = (
+    "Hi, We have identified an issue with an employee's Lieu Leave balance. We are unable to "
+    'update the balance through the "Update Leave Balance" page, as the system indicates that '
+    'there is a pending leave application. However, upon checking the "Leave History and '
+    'Cancellation" page, we confirmed that all leave applications have either been approved or '
+    "rejected. We need to update the employee's Lieu Leave balance accordingly. "
+    "Employee No : 004821 ( Ravindu Kalansooriya )"
+)
+
+
+def test_a_leave_type_is_not_taken_for_a_name(file_masker: PiiMasker) -> None:
+    s = file_masker.session(KnownValues(people=("Tharindi Abeykoon",)))
+    out = s.mask(f"Description:{LIEU_LEAVE_TICKET}").text
+
+    for term in ("Lieu Leave balance", "Update Leave Balance", "Leave History and Cancellation"):
+        assert term in out, out
+    assert "Ravindu" not in out and "Kalansooriya" not in out and "004821" not in out
+    assert out.count("<PERSON_") == 1
+
+
+LEAVE_TYPE_SENTENCES = [
+    "The employee's {t} balance is wrong.",
+    "{t} balance not updating",  # a subject line
+    "Please check {t} for March.",
+    "Unable to apply {t} since Monday.",
+]
+
+
+# the standard leave types the name layer took for a person before they were allow-listed
+@pytest.mark.parametrize(
+    "leave_type",
+    [
+        "Casual Leave",
+        "Sick Leave",
+        "Short Leave",
+        "Maternity Leave",
+        "Nopay Leave",
+        "Bereavement Leave",
+        "Hajj Leave",
+        "Overseas Leave",
+        "Lieu Leave",
+    ],
+)
+@pytest.mark.parametrize("sentence", LEAVE_TYPE_SENTENCES)
+def test_a_standard_leave_type_is_not_masked(
+    file_masker: PiiMasker, leave_type: str, sentence: str
+) -> None:
+    text = sentence.format(t=leave_type)
+    assert file_masker.mask(text).text == text
+
+
+def test_a_name_next_to_a_leave_type_is_still_masked(file_masker: PiiMasker) -> None:
+    out = file_masker.mask("The Sick Leave of Nadeesha Gunawardhana and Casual Leave are wrong.")
+    assert out.text == "The Sick Leave of <PERSON_1> and Casual Leave are wrong."
+
+
+def test_the_leak_check_lets_a_leave_type_through(file_masker: PiiMasker) -> None:
+    s = file_masker.session(KnownValues(people=("Tharindi Abeykoon",)))
+    s.mask(f"Description:{LIEU_LEAVE_TICKET}")
+    reply = (
+        "Please open **Leave History and Cancellation** and cancel the pending Lieu Leave "
+        "application, then update the Lieu Leave balance on the Update Leave Balance page."
+    )
+    assert s.find_leaks(reply) == []
+    assert [leak.kind for leak in s.find_leaks("The balance of Ravindu is fixed.")] == ["PERSON"]
+
+
+# screen names that broke drafts in the live check of 2026-11-25: a module name taken for a
+# person ("Item Upload"), and a menu name holding a word of an agent account's name ("Data")
+
+
+def test_a_pay_item_upload_subject_keeps_its_screen_name(file_masker: PiiMasker) -> None:
+    s = file_masker.session(KnownValues(people=("Tharindi Abeykoon",)))
+    out = s.mask("Subject:Pay Item Upload Error - Incorrect Employee Number Validation.").text
+    assert "Pay Item Upload" in out, out
+    reply = "The Pay Item Upload fails when the Item Upload file has a wrong employee number."
+    assert s.find_leaks(reply) == []
+
+
+def test_a_menu_name_with_a_word_of_an_agent_account_passes(file_masker: PiiMasker) -> None:
+    s = file_masker.session(KnownValues(people=("Tharindi Abeykoon", "Data Sync Agent")))
+    s.mask("Description:Please create a view-only user for our audit team.")
+    reply = "1. Go to **Data Security > Security Groups**.\n2. Click **Add New**."
+    assert s.find_leaks(reply) == []
+    assert [leak.kind for leak in s.find_leaks("Data will call you.")] == ["PERSON"]

@@ -971,3 +971,38 @@ def test_a_grouped_amount_before_rs_and_a_hyphen_is_still_money(text: str) -> No
 
 def test_a_serial_port_after_a_bare_number_is_still_not_money() -> None:
     assert money.find("baud 115200 RS-232 and 9600 RS-485") == []
+
+
+# --- a number of 5 to 7 digits alone on its line or in its cell (decision 13) ---
+
+
+@pytest.mark.parametrize(
+    ("text", "numbers"),
+    [
+        ("110955", ["110955"]),
+        ("list:\n 110955 \n Mr. X\n\n111052\n", ["110955", "111052"]),
+        ("110955\r\nnext", ["110955"]),
+        ("a\t110955\tb", ["110955"]),
+        ("| 1109556 | Name |", ["1109556"]),
+        ("\u00a0110955\u00a0\n", ["110955"]),
+    ],
+)
+def test_number_alone_on_its_line_or_cell_is_masked(text: str, numbers: list[str]) -> None:
+    from kb_core.masking.patterns import long_number
+
+    assert [text[s.start : s.end] for s in long_number.find(text)] == numbers
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2026",  # four digits: a year, an error code
+        "error 110955 occurred",  # inside a sentence
+        "Version 110955",
+        "110955 days",
+    ],
+)
+def test_short_or_inline_number_is_left(text: str) -> None:
+    from kb_core.masking.patterns import long_number
+
+    assert long_number.find(text) == []
